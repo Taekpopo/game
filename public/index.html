@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>보드게임 라운지</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="top">
+    <a class="brand" href="/" data-act="home">◐ 보드게임 라운지</a>
+    <div id="roominfo"></div>
+  </header>
+  <div id="layout">
+    <main id="main"></main>
+    <aside id="side" hidden>
+      <section class="card" id="chatbox">
+        <h3>채팅</h3>
+        <div id="chatlog"></div>
+        <form id="chatform" autocomplete="off">
+          <input id="chatin" maxlength="300" placeholder="메시지 입력">
+          <button type="submit">전송</button>
+        </form>
+      </section>
+      <section class="card" id="logbox" hidden>
+        <h3>게임 기록</h3>
+        <ol id="gamelog"></ol>
+      </section>
+    </aside>
+  </div>
+  <div id="toast" role="status"></div>
+
+  <!-- 게임별 화면. 새 게임을 추가하면 여기에 한 줄 추가 -->
+  <script src="games/traitors.js"></script>
+  <script src="games/cipher.js"></script>
+
+  <script src="app.js"></script>
+</body>
+</html>
