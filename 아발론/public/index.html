@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>궤도의 배신자</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="top">
+    <div class="brand"><span class="logo">◐</span> 궤도의 배신자</div>
+    <div id="roominfo"></div>
+  </header>
+  <div id="layout">
+    <main id="main"></main>
+    <aside id="side" hidden>
+      <section class="card" id="chatbox">
+        <h3>채팅</h3>
+        <div id="chatlog"></div>
+        <form id="chatform" autocomplete="off">
+          <input id="chatin" maxlength="300" placeholder="메시지 입력">
+          <button type="submit">전송</button>
+        </form>
+      </section>
+      <section class="card" id="logbox" hidden>
+        <h3>게임 기록</h3>
+        <ol id="gamelog"></ol>
+      </section>
+    </aside>
+  </div>
+  <div id="toast" role="status"></div>
+  <script src="app.js"></script>
+</body>
+</html>
