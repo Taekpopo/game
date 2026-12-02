@@ -2,7 +2,7 @@
 
 사용법:  python tools/bots.py 방코드 봇수 [--url http://127.0.0.1:8000] [--minutes 20]
 예)      python tools/bots.py ABCD 6
-지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher), 그림 릴레이(relay)
+지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher), 그림 릴레이(relay), 딱 다섯(bell)
 """
 import argparse
 import json
@@ -107,7 +107,22 @@ def play_relay(act, pid, g):
         act(type="submit", text=random.choice(BOT_GUESSES))
 
 
-PLAYERS = {"traitors": play_traitors, "cipher": play_cipher, "relay": play_relay}
+def play_bell(act, pid, g):
+    if g["phase"] != "play" or pid in g["out"]:
+        return
+    total = {}
+    for pl in g["piles"].values():
+        if pl["top"]:
+            f, k = pl["top"]
+            total[f] = total.get(f, 0) + k
+    rang = g["judge"] and pid in g["judge"]["hits"]
+    if not rang and (5 in total.values() and random.random() < 0.7 or random.random() < 0.01):   # 가끔 실수도 함
+        act(type="ring", seq=g["seq"], rt=random.randint(450, 1400))
+    elif g["turn"] == pid and g["flip_in"] == 0 and random.random() < 0.7:
+        act(type="flip")
+
+
+PLAYERS = {"traitors": play_traitors, "cipher": play_cipher, "relay": play_relay, "bell": play_bell}
 
 
 def main():

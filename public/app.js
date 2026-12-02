@@ -12,6 +12,7 @@
  *   reset()                   (선택) 새 게임/새 방에 들어갈 때 화면 상태 초기화
  *   renderKey(S)              (선택) 이 값이 바뀔 때만 게임 화면을 다시 그림 (그림판·입력칸 유지용)
  *   afterRender(S, full)      (선택) 매 폴링마다 호출. 타이머·진행 상황처럼 자주 바뀌는 부분을 직접 갱신
+ *   pollMs(S)                 (선택) 게임 중 서버 상태를 받아 올 간격(ms). 기본 1000. 순발력 게임용
  * 설정 바꾸기: <input data-set="키"> (체크박스면 checked 값) 또는 data-set="키" data-value="값"
  */
 
@@ -78,7 +79,13 @@ async function poll() {
     }
     document.body.classList.add('disconnected');
   }
-  if (gen === pollGen) pollTimer = setTimeout(poll, 1000);
+  if (gen === pollGen) pollTimer = setTimeout(poll, pollDelay());
+}
+
+/** 다음 상태 요청까지 기다릴 시간. 게임 화면 모듈이 pollMs(S)를 주면 그 값을 쓴다. */
+function pollDelay() {
+  const m = S && S.game && GAMES[S.game_type];
+  return (m && m.pollMs && m.pollMs(S)) || 1000;
 }
 
 let toastTimer;

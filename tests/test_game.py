@@ -4,6 +4,7 @@
   - 궤도의 배신자: 5~10명 × 가능한 모든 역할 조합 × 스캐너 on/off
   - 숫자 암호:    2~4명 × 조커 on/off
   - 그림 릴레이:  3~12명 × 제한 시간 on/off (+ 실제 HTTP로 큰 그림 주고받기)
+  - 딱 다섯:      2~8명 × 자동 뒤집기 on/off × 게임 시간 on/off
 무작위 게임을 끝까지 돌리며 규칙과 정보 공개 범위를 검증한다.
 """
 import itertools
@@ -19,7 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import server  # noqa: E402
 from games import GAMES, GameError  # noqa: E402
-from games import cipher, relay  # noqa: E402
+from games import bell, cipher, relay  # noqa: E402
 from games.traitors import (EVIL, GOOD, MISSION_SIZES, OPTIONAL_ROLES, ROLE_INFO,  # noqa: E402
                             TEAM_COUNTS, Game, fails_needed, validate_setup)
 
@@ -792,6 +793,317 @@ def test_http_big_drawing():
 
 
 # ===========================================================================
+# 딱 다섯
+# ===========================================================================
+
+BELL_GAMES = 15
+
+
+def bell_game(n=3, flip_time=0, minutes=0, seed=1):
+    clock = FakeClock()
+    g = bell.create(players(n), {"flip_time": flip_time, "minutes": minutes}, rng=random.Random(seed), clock=clock)
+    return g, clock
+
+
+def bell_set(g, down, up, turn=None):
+    """테스트용으로 더미를 직접 정한다. down/up = {pid: [카드, ...]} (마지막이 맨 위)"""
+    for p in g.order:
+        g.down[p] = list(down.get(p, []))
+        g.up[p] = list(up.get(p, []))
+    g.total = sum(g.cards(p) for p in g.order)
+    g.seq += 1
+    g.by_flip = False
+    if turn:
+        g.turn = g.cursor = turn
+
+
+def bell_ring(g, p, seq=None, rt=400):
+    g.act(p, "ring", {"seq": g.seq if seq is None else seq, "rt": rt})
+
+
+def bell_check(g, full=True):
+    assert sum(g.cards(p) for p in g.order) == g.total, "카드 수가 달라짐"
+    for p in g.out:
+        assert not g.down[p], "탈락했는데 뒷면 카드가 남음"
+    if g.phase == "play":
+        if g.turn is not None:
+            assert g.can_flip(g.turn), "뒤집을 수 없는 사람의 차례"
+        else:
+            assert not any(g.can_flip(p) for p in g.order), "뒤집을 사람이 있는데 차례가 없음"
+    if not full:
+        return
+    v = g.view_for(g.order[0])
+    json.dumps(v)
+    for pl in v["piles"].values():
+        assert set(pl) == {"down", "up", "top"} and isinstance(pl["down"], int), "뒷면 카드 정보가 새어 나감"
+    if v["judge"]:
+        assert set(v["judge"]) == {"hits"}, "판정 전에 반응 시간이 공개됨"
+
+
+def play_bell(n, rng, flip_time, minutes):
+    g, clock = bell_game(n, flip_time, minutes, seed=rng.random())
+    steps = 0
+    while g.phase != "end":
+        steps += 1
+        if steps > 3000 and g.ends_at is None:
+            g.ends_at = clock.t      # 끝나지 않는 무작위 게임은 시간 제한으로 마무리
+        assert steps < 4000, "게임이 끝나지 않음"
+        clock.t += rng.choice([0.05, 0.1, 0.3, 0.7, 1.0, 2.0])
+        g.tick()
+        bell_check(g, full=steps % 10 == 0)
+        if g.phase == "end":
+            break
+        alive = g.alive()
+        r = rng.random()
+        if g.fives() and r < 0.6:
+            for p in rng.sample(alive, rng.randint(1, len(alive))):
+                try:
+                    bell_ring(g, p, rt=rng.randint(150, 1500))
+                except GameError:
+                    pass
+        elif r < 0.04:
+            try:
+                bell_ring(g, rng.choice(alive), seq=g.seq - rng.randint(0, 1), rt=rng.randint(100, 900))
+            except GameError:
+                pass
+        elif g.turn and not g.judge and clock.t >= g.ready_at and rng.random() < 0.8:
+            g.act(g.turn, "flip", {})
+        bell_check(g, full=False)
+    assert {r["pid"] for r in g.ranking} == set(g.order)
+    places = [r["place"] for r in g.ranking]
+    assert places == sorted(places) and places[0] == 1 and g.winners
+    assert all(not r["out"] for r in g.ranking[:len(g.alive())])
+    expect_error(lambda: bell_ring(g, g.winners[0]), "끝난 뒤 종")
+    json.dumps(g.view_for(g.order[0]))
+    return g
+
+
+def test_bell_all_setups():
+    rng = random.Random(11)
+    count = 0
+    ends = {"last": 0, "time": 0, "stall": 0}
+    for n in range(2, 9):
+        for flip_time in (0, 3):
+            for minutes in (0, 3):
+                for _ in range(BELL_GAMES):
+                    g = play_bell(n, rng, flip_time, minutes)
+                    ends[g.end_why] += 1
+                    count += 1
+    print(f"  [딱 다섯] 2~8명 × 자동 뒤집기 × 게임 시간, {count}게임 끝까지 진행 — 카드 수 보존·차례·순위 확인 "
+          f"(한 명 남음 {ends['last']} · 시간 끝 {ends['time']} · 카드 소진 {ends['stall']})")
+
+
+def test_bell_rules():
+    deck = bell.make_deck()
+    assert len(deck) == bell.DECK_SIZE == 56
+    for f in bell.FRUIT_IDS:
+        assert sorted(k for ff, k in deck if ff == f) == [1] * 5 + [2] * 3 + [3] * 3 + [4] * 2 + [5]
+    for n in range(2, 9):
+        g, _ = bell_game(n)
+        assert all(len(g.down[p]) == bell.cards_each(n) for p in g.order)
+        assert g.total == bell.cards_each(n) * n and g.decks == (1 if n <= 4 else 2)
+    assert bell.fives([("lemon", 2), ("lemon", 3), ("grape", 5)]) == ["grape", "lemon"]
+    assert bell.fives([("lemon", 2), ("lemon", 4)]) == []
+    expect_error(lambda: bell.create(players(1), {}), "1명 시작")
+    expect_error(lambda: bell.create(players(9), {}), "9명 시작")
+    s = bell.default_settings()
+    expect_error(lambda: bell.update_settings(s, {"flip_time": 4}, 3), "없는 자동 뒤집기 값")
+    expect_error(lambda: bell.update_settings(s, {"minutes": "x"}, 3), "잘못된 게임 시간")
+    assert bell.update_settings(s, {"flip_time": "3", "minutes": 10}, 3) == {"flip_time": 3, "minutes": 10}
+
+    K = ("kiwi", 1)
+
+    # --- 뒤집기: 내 차례에만, 간격 지키기, 뒤집을 카드가 없는 사람은 건너뜀 ---
+    g, clock = bell_game(3)
+    a, b, c = g.order
+    bell_set(g, {a: [K] * 3, c: [K] * 3}, {b: [("grape", 1)]}, turn=a)
+    expect_error(lambda: g.act(a, "flip", {}), "준비 시간 전에 뒤집음")
+    clock.t += bell.FIRST_DELAY
+    expect_error(lambda: g.act(c, "flip", {}), "남의 차례에 뒤집음")
+    g.act(a, "flip", {})
+    assert g.up[a] == [K] and g.turn == c, "뒤집을 카드가 없는 사람을 건너뛰어야 함"
+    expect_error(lambda: g.act(c, "flip", {}), "간격을 무시하고 뒤집음")
+    clock.t += bell.GAP
+    g.act(c, "flip", {})
+    assert g.turn == a and g.seq == 3
+
+    # --- 맞게 친 종: 반응 시간이 가장 짧은 사람이 펼친 카드를 모두 가져감 ---
+    g, clock = bell_game(3)
+    a, b, c = g.order
+    clock.t += 5
+    bell_set(g, {a: [K] * 4, b: [K] * 4, c: [K] * 4},
+             {a: [("grape", 4), ("lemon", 2)], b: [("lemon", 3)], c: [("melon", 1)]}, turn=a)
+    assert g.fives() == ["lemon"]
+    bell_ring(g, a, rt=520)          # 먼저 도착했지만 반응은 더 느림
+    expect_error(lambda: g.act(a, "flip", {}), "판정 중에 뒤집음")
+    bell_ring(g, b, rt=310)
+    bell_ring(g, b, rt=10)           # 두 번 쳐도 처음 것만
+    assert g.judge and g.last is None
+    assert g.view_for(c)["judge"] == {"hits": [a, b]}
+    clock.t += bell.WINDOW
+    g.tick()
+    r = g.last
+    assert g.judge is None and r["ok"] and r["by"] == b and r["rt"] == 310 and r["gain"] == 4 and r["fruits"] == ["lemon"]
+    assert all(not g.up[p] for p in g.order) and len(g.down[b]) == 8 and g.turn == b
+    assert g.stats[b] == {"wins": 1, "wrong": 0, "best": 310} and g.stats[a]["wrong"] == 0
+    expect_error(lambda: bell_ring(g, c), "결과를 보는 중에 종")
+    expect_error(lambda: g.act(b, "flip", {}), "결과를 보는 중에 뒤집음")
+    clock.t += bell.PAUSE_OK
+    expect_error(lambda: bell_ring(g, c, seq=g.seq - 1), "카드를 가져가기 전 화면을 보고 친 종")
+    g.act(b, "flip", {})
+
+    # --- 모두 치면 기다리지 않고 바로 판정 ---
+    g, clock = bell_game(2)
+    a, b = g.order
+    clock.t += 5
+    bell_set(g, {a: [K] * 2, b: [K] * 2}, {a: [("melon", 5)], b: [("grape", 2)]}, turn=a)
+    bell_ring(g, b, rt=900)
+    bell_ring(g, a, rt=200)
+    assert g.judge is None and g.last["by"] == a and g.cards(a) == 4 and g.phase == "play"
+
+    # --- 틀린 종: 다른 사람에게 1장씩 (받는 사람 더미 맨 밑으로) ---
+    g, clock = bell_game(3)
+    a, b, c = g.order
+    clock.t += 5
+    bell_set(g, {a: [K] * 5, b: [("kiwi", 2)], c: [K] * 5},
+             {a: [("grape", 3)], b: [("lemon", 4)], c: [("grape", 1)]}, turn=a)
+    bell_ring(g, a)
+    clock.t += bell.WINDOW
+    g.tick()
+    assert not g.last["ok"] and g.last["wrong"] == [a] and g.out == []
+    assert len(g.down[a]) == 3 and len(g.down[b]) == 2 and len(g.down[c]) == 6
+    assert g.down[b][0] == K and g.down[b][-1] == ("kiwi", 2), "벌칙 카드는 받는 사람 더미 맨 밑으로"
+    assert g.stats[a]["wrong"] == 1 and g.turn == a
+
+    # --- 줄 카드가 모자라면 탈락. 탈락한 사람의 펼친 카드는 가져가기 전까지 계속 보임 ---
+    g, clock = bell_game(3)
+    a, b, c = g.order
+    clock.t += 5
+    bell_set(g, {a: [K] * 3, b: [("kiwi", 2)], c: [K] * 3}, {b: [("lemon", 4)], c: [("lemon", 1)]}, turn=b)
+    bell_ring(g, b, seq=g.seq)
+    g.judge["hits"][b]["ok"] = False      # (레몬 4+1 = 5지만) 틀린 종으로 처리해 벌칙 확인
+    clock.t += bell.WINDOW
+    g.tick()
+    assert g.out == [b] and len(g.down[c]) == 4 and len(g.down[a]) == 3, (g.out, g.down)
+    assert g.turn == c and g.fives() == ["lemon"], "탈락한 사람의 펼친 카드도 보여야 함"
+    expect_error(lambda: bell_ring(g, b), "탈락했는데 종")
+    clock.t += bell.PAUSE_BAD
+    bell_ring(g, a, rt=300)
+    clock.t += bell.WINDOW
+    g.tick()
+    assert g.last["by"] == a and g.last["gain"] == 2 and g.phase == "play" and g.turn == a
+
+    # --- 카드가 바뀐 직후 도착한 종은 직전 화면 기준으로 인정, 너무 늦으면 거절 ---
+    g, clock = bell_game(2)
+    a, b = g.order
+    clock.t += 5
+    bell_set(g, {a: [("grape", 1), K], b: [K] * 3}, {a: [("lemon", 2)], b: [("lemon", 3)]}, turn=a)
+    old = g.seq
+    g.act(a, "flip", {})                 # 키위 1장이 레몬 2를 덮음 → 이제 딱 5 없음
+    assert not g.fives() and g.prev_five
+    clock.t += bell.LATE / 2
+    bell_ring(g, b, seq=old, rt=350)     # 덮이기 전 화면을 보고 친 종
+    clock.t += bell.WINDOW
+    g.tick()
+    assert g.last["ok"] and g.last["by"] == b and g.last["fruits"] == []
+
+    g, clock = bell_game(2)
+    a, b = g.order
+    clock.t += 5
+    bell_set(g, {a: [K] * 2, b: [K] * 2}, {a: [("lemon", 2)], b: [("lemon", 3)]}, turn=a)
+    old = g.seq
+    g.act(a, "flip", {})
+    clock.t += bell.LATE + 0.01
+    expect_error(lambda: bell_ring(g, b, seq=old), "너무 늦게 도착한 종")
+    expect_error(lambda: bell_ring(g, b, seq=old - 1), "아주 오래된 화면")
+    expect_error(lambda: bell_ring(g, b, seq=old + 5), "없는 화면")
+
+    # --- 자동 뒤집기 (판정 중·결과 보는 중에는 멈춤) ---
+    g, clock = bell_game(3, flip_time=3)
+    first = g.turn
+    clock.t += bell.FIRST_DELAY + 2.9
+    g.tick()
+    assert g.seq == 0
+    clock.t += 0.2
+    g.tick()
+    assert g.seq == 1 and len(g.up[first]) == 1 and g.turn != first
+    t0 = g.flipped_at
+    clock.t = t0 + bell.GAP + 2.95
+    bell_ring(g, g.turn, rt=100)
+    clock.t = t0 + bell.GAP + 3.1
+    g.tick()
+    assert g.seq == 1 and g.judge, "판정 중에 자동으로 뒤집힘"
+    clock.t += bell.WINDOW
+    g.tick()
+    assert g.judge is None and g.auto_at() >= g.pause_until + 3
+
+    # --- 게임 시간이 끝나면 카드가 가장 많은 사람 승리, 동점은 공동 1등 ---
+    g, clock = bell_game(3, minutes=3)
+    a, b, c = g.order
+    bell_set(g, {a: [K] * 5, b: [K] * 5, c: [K] * 2}, {})
+    clock.t += 179
+    g.tick()
+    assert g.phase == "play" and g.view_for(a)["time_left"] == 1
+    clock.t += 1.1
+    g.tick()
+    assert g.phase == "end" and set(g.winners) == {a, b} and [r["place"] for r in g.ranking] == [1, 1, 3]
+    expect_error(lambda: bell_ring(g, a), "끝난 뒤 종")
+    expect_error(lambda: g.act(a, "flip", {}), "끝난 뒤 뒤집기")
+
+    # --- 아무도 뒤집을 카드가 없으면 잠깐 기다렸다가 끝 ---
+    g, clock = bell_game(2)
+    a, b = g.order
+    clock.t += 5
+    bell_set(g, {a: [K]}, {b: [("grape", 2)]}, turn=a)
+    g.act(a, "flip", {})
+    assert g.turn is None and g.view_for(a)["stall_in"] == bell.STALL
+    clock.t += bell.STALL - 0.1
+    g.tick()
+    assert g.phase == "play"
+    clock.t += 0.2
+    g.tick()
+    assert g.phase == "end" and g.reason.startswith("모두") and set(g.winners) == {a, b}
+
+    # 기다리는 동안 틀리게 치면 줄 카드가 없으니 탈락
+    g, clock = bell_game(2)
+    a, b = g.order
+    clock.t += 5
+    bell_set(g, {a: [K], b: [K]}, {b: [("grape", 2)]}, turn=a)
+    g.act(a, "flip", {})
+    clock.t += bell.GAP
+    g.act(b, "flip", {})
+    assert g.turn is None
+    bell_ring(g, b)
+    clock.t += bell.WINDOW
+    g.tick()
+    assert g.out == [b] and g.phase == "end" and g.winners == [a], "줄 카드가 없는데 틀리면 탈락"
+
+    # --- 마지막 한 명이 남으면 끝 ---
+    g, clock = bell_game(2)
+    a, b = g.order
+    clock.t += 5
+    bell_set(g, {a: [K] * 3}, {a: [("melon", 3)], b: [("melon", 2)]}, turn=a)
+    bell_ring(g, a, rt=250)
+    clock.t += bell.WINDOW
+    g.tick()
+    assert g.out == [b] and g.phase == "end" and g.winners == [a] and g.ranking[1]["out"]
+    assert "끝까지" in g.reason
+
+    # --- 이상한 요청 ---
+    g, clock = bell_game(2)
+    expect_error(lambda: g.act("nobody", "ring", {"seq": 0, "rt": 1}), "참가자가 아닌데 종")
+    expect_error(lambda: g.act(g.order[0], "ring", {"seq": "x", "rt": 1}), "이상한 화면 번호")
+    expect_error(lambda: g.act(g.order[0], "ring", {"seq": 0, "rt": None}), "반응 시간 없음")
+    expect_error(lambda: g.act(g.order[0], "dance", {}), "없는 행동")
+    clock.t += 5
+    g.act(g.order[0], "ring", {"seq": 0, "rt": float("nan")})
+    assert g.judge["hits"][g.order[0]]["rt"] == bell.MAX_RT
+    g.act(g.order[1], "ring", {"seq": 0, "rt": -50})
+    assert g.judge is None and g.last["hits"][0] == {"pid": g.order[1], "rt": 0, "ok": False}
+    print("  [딱 다섯] 카드 구성 · 뒤집기 차례/간격 · 반응 시간 판정 · 늦게 도착한 종 · 벌칙/탈락 · 자동 뒤집기 · 시간 종료 · 순위 확인")
+
+
+# ===========================================================================
 # 서버
 # ===========================================================================
 
@@ -976,15 +1288,55 @@ def test_server_flow():
     assert room3.game is g3
     server.api_action({"room": code3, "pid": others[2], "type": "leave"})              # 마지막으로 결과 보던 사람이 나감
     assert room3.game is None
-    print("  [서버] 게임 목록 · 방 생성(게임별) · 참가 · 설정 · 시작 · 재접속 · 진행 · 재시작 · 중단 · 그림 받기 · 시간 종료 · 각자 대기실로 확인")
+
+    # --- 딱 다섯 방 ---
+    res = server.api_create({"name": "종지기", "game": "bell"})
+    code4, host4 = res["room"], res["pid"]
+    room4 = server.ROOMS[code4]
+    pids4 = [host4] + [server.api_join({"room": code4, "name": f"손님{i}"})["pid"] for i in range(2)]
+    server.api_action({"room": code4, "pid": host4, "type": "settings", "flip_time": "3", "minutes": 5})
+    assert room4.settings == {"flip_time": 3, "minutes": 5}
+    expect_error(lambda: server.api_action({"room": code4, "pid": host4, "type": "settings", "minutes": 7}), "없는 게임 시간")
+    expect_error(lambda: server.api_action({"room": code4, "pid": pids4[1], "type": "settings", "minutes": 3}), "방장 아닌데 설정")
+    lb = server.api_state(code4, host4)["lobby"]
+    assert lb["cards"] == 18 and lb["decks"] == 1 and not lb["errors"]
+    server.api_action({"room": code4, "pid": host4, "type": "start"})
+    g4 = room4.game
+    clock = FakeClock()
+    clock.t = g4.ready_at
+    g4.clock = clock
+    first = g4.turn
+    st = server.api_state(code4, first)
+    assert st["game"]["turn"] == first and st["game"]["flip_in"] == 0 and st["game"]["auto_in"] == 3
+    other = next(p for p in pids4 if p != first)
+    expect_error(lambda: server.api_action({"room": code4, "pid": other, "type": "flip"}), "남의 차례에 뒤집음")
+    server.api_action({"room": code4, "pid": first, "type": "flip"})
+    assert server.api_state(code4, other)["game"]["piles"][first]["top"] is not None
+    server.api_action({"room": code4, "pid": other, "type": "ring", "seq": g4.seq, "rt": 420})
+    assert server.api_state(code4, host4)["game"]["judge"] == {"hits": [other]}
+    clock.t += bell.WINDOW
+    st = server.api_state(code4, host4)          # 상태 요청만으로도 판정
+    assert st["game"]["judge"] is None and st["game"]["last"]["id"] == 1
+    seq = g4.seq
+    clock.t += 10
+    server.api_state(code4, host4)               # 자동 뒤집기도 상태 요청 때 처리
+    assert g4.seq == seq + 1
+    clock.t += 5 * 60
+    st = server.api_state(code4, host4)
+    assert st["game"]["phase"] == "end" and st["game"]["ranking"]
+    server.api_action({"room": code4, "pid": host4, "type": "start"})
+    assert room4.game is not g4 and room4.game.phase == "play"
+    print("  [서버] 게임 목록 · 방 생성(게임별) · 참가 · 설정 · 시작 · 재접속 · 진행 · 재시작 · 중단 · 그림 받기 · 시간 종료 · 각자 대기실로 · 종 판정 확인")
 
 
 if __name__ == "__main__":
     test_traitors_rules()
     test_cipher_rules()
     test_relay_rules()
+    test_bell_rules()
     test_server_flow()
     test_http_big_drawing()
+    test_bell_all_setups()
     test_relay_all_setups()
     test_cipher_all_setups()
     test_traitors_all_setups()

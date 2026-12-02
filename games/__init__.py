@@ -21,10 +21,10 @@
   .tick()                      (선택) 제한 시간 처리. 서버가 요청마다 호출
   .blob(pid, ref)              (선택) 그림 같은 큰 데이터. /api/blob 으로 따로 받음
 """
-from . import cipher, relay, traitors
+from . import bell, cipher, relay, traitors
 from .common import GameError
 
-GAME_MODULES = [traitors, cipher, relay]
+GAME_MODULES = [traitors, cipher, relay, bell]
 GAMES = {m.INFO["id"]: m for m in GAME_MODULES}
 
 __all__ = ["GAMES", "GAME_MODULES", "GameError"]
