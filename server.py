@@ -23,6 +23,7 @@ ONLINE_TIMEOUT = 6        # 초. 이 시간 동안 응답이 없으면 오프라
 ROOM_TTL = 3 * 60 * 60    # 3시간 동안 아무도 없으면 방 삭제
 MAX_NAME = 12
 MAX_CHAT = 200
+MAX_BODY = 1024 * 1024    # 요청 최대 크기 (그림 데이터 때문에 넉넉하게)
 
 LOCK = threading.RLock()
 ROOMS = {}
@@ -161,12 +162,31 @@ def api_join(data):
     return {"room": room.code, "pid": pid}
 
 
+def tick(room):
+    """제한 시간이 있는 게임은 시간이 지났는지 수시로 확인한다 (게임 객체에 tick()이 있을 때만)."""
+    fn = getattr(room.game, "tick", None) if room.game else None
+    if fn:
+        fn()
+
+
 def api_state(room_code, pid):
     room = get_room(room_code)
     p = get_member(room, pid)
     p["seen"] = time.time()
     room.touched = time.time()
+    tick(room)
     return room.view_for(pid)
+
+
+def api_blob(room_code, pid, ref):
+    """큰 데이터(그림 등)를 따로 받기. 게임 객체에 blob(pid, ref)이 있을 때만."""
+    room = get_room(room_code)
+    get_member(room, pid)
+    tick(room)
+    fn = getattr(room.game, "blob", None) if room.game else None
+    if not fn:
+        raise GameError("없는 데이터입니다.")
+    return fn(pid, ref)
 
 
 def remove_player(room, pid):
@@ -239,7 +259,9 @@ def api_action(data):
     # ----- 게임 진행 (각 게임 모듈이 처리) -----
     if not room.game:
         raise GameError("게임이 시작되지 않았습니다.")
-    room.game.act(pid, kind, data)
+    tick(room)
+    # is_host는 서버가 직접 넣는다 (클라이언트가 보낸 값은 덮어씀)
+    room.game.act(pid, kind, dict(data, is_host=(room.host == pid)))
     return {}
 
 
@@ -282,12 +304,24 @@ class Handler(BaseHTTPRequestHandler):
             except GameError as e:
                 self.send_json({"error": str(e)}, 404)
             return
+        if url.path == "/api/blob":
+            q = parse_qs(url.query)
+            try:
+                with LOCK:
+                    out = api_blob(q.get("room", [""])[0], q.get("pid", [""])[0], q.get("ref", [""])[0])
+                self.send_json(out)
+            except GameError as e:
+                self.send_json({"error": str(e)}, 400)
+            return
         self.serve_static(url.path)
 
     def do_POST(self):
         url = urlparse(self.path)
         try:
-            length = min(int(self.headers.get("Content-Length") or 0), 64 * 1024)
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY:
+                self.send_json({"error": "보내는 데이터가 너무 큽니다."}, 413)
+                return
             data = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(data, dict):
                 raise ValueError

@@ -10,6 +10,8 @@
  *   myTurn(S)                 지금 내가 행동해야 하면 true
  *   actions                   { 이름: (버튼요소) => ... }  data-act="이름" 버튼을 누르면 호출
  *   reset()                   (선택) 새 게임/새 방에 들어갈 때 화면 상태 초기화
+ *   renderKey(S)              (선택) 이 값이 바뀔 때만 게임 화면을 다시 그림 (그림판·입력칸 유지용)
+ *   afterRender(S, full)      (선택) 매 폴링마다 호출. 타이머·진행 상황처럼 자주 바뀌는 부분을 직접 갱신
  * 설정 바꾸기: <input data-set="키"> (체크박스면 checked 값) 또는 data-set="키" data-value="값"
  */
 
@@ -116,19 +118,22 @@ function render(force) {
   }
   $('#side').hidden = false;
   const m = mod();
-  const key = JSON.stringify([{ ...S, chat: null }, m.state || null]);
-  if (key !== lastKey || force) {
+  const info = gameInfo(S.game_type);
+  const view = S.game && m.renderKey ? m.renderKey(S) : { ...S, chat: null };
+  const key = JSON.stringify([S.game_type, view, m.state || null]);
+  const full = key !== lastKey || !!force;
+  if (full) {
     lastKey = key;
-    const info = gameInfo(S.game_type);
     $('#roominfo').innerHTML = `
       <span class="gname">${esc(info.icon)} ${esc(info.title)}</span>
       <span class="code">방 코드 <b>${esc(S.room)}</b></span>
       <button class="mini" data-act="copy">초대 링크 복사</button>`;
     main.innerHTML = S.game ? renderGameShell() : renderLobby();
-    renderLog();
-    const need = S.game && S.game.phase !== 'end' && m.myTurn(S);
-    document.title = (need ? '● 내 차례 — ' : '') + info.title;
   }
+  if (S.game && m.afterRender) m.afterRender(S, full);
+  renderLog();
+  const need = S.game && S.game.phase !== 'end' && m.myTurn(S);
+  document.title = (need ? '● 내 차례 — ' : '') + info.title;
   renderChat();
 }
 
@@ -217,8 +222,10 @@ function renderLog() {
   const box = $('#logbox');
   const log = (S.game && S.game.log) || [];
   box.hidden = !S.game;
-  if (log.length === L.logLen) return;
-  L.logLen = log.length;
+  // 기록은 최근 80개만 오므로 개수와 마지막 줄을 함께 비교
+  const sig = log.length + '|' + (log[log.length - 1] || '');
+  if (sig === L.logLen) return;
+  L.logLen = sig;
   const ol = $('#gamelog');
   ol.innerHTML = log.map(t => `<li>${esc(t)}</li>`).join('');
   ol.scrollTop = ol.scrollHeight;

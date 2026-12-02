@@ -2,10 +2,11 @@
 
 사용법:  python tools/bots.py 방코드 봇수 [--url http://127.0.0.1:8000] [--minutes 20]
 예)      python tools/bots.py ABCD 6
-지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher)
+지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher), 그림 릴레이(relay)
 """
 import argparse
 import json
+import math
 import random
 import time
 import urllib.error
@@ -62,7 +63,47 @@ def play_cipher(act, pid, g):
         act(type="reveal", idx=random.choice([i for i, t in enumerate(g["hands"][pid]) if not t["revealed"]]))
 
 
-PLAYERS = {"traitors": play_traitors, "cipher": play_cipher}
+BOT_GUESSES = ["고양이", "비행기", "피자", "로봇", "우산", "공룡", "모자", "케이크", "달팽이", "자전거",
+               "외계인", "선인장", "눈사람", "해파리", "열기구", "춤추는 문어", "화난 구름"]
+
+
+def doodle():
+    """봇이 대충 그리는 그림: 동그라미 · 네모 · 지그재그 몇 개"""
+    strokes = []
+    for _ in range(random.randint(2, 5)):
+        tool = random.choice([1, 1, 2])
+        cx, cy = random.randint(150, 650), random.randint(120, 480)
+        shape = random.choice(["circle", "box", "zigzag"])
+        pts = []
+        if shape == "circle":
+            r = random.randint(30, 110)
+            for k in range(41):
+                a = k / 40 * 2 * math.pi
+                pts += [cx + r * math.cos(a), cy + r * math.sin(a)]
+        elif shape == "box":
+            w, h = random.randint(40, 200), random.randint(40, 160)
+            for x, y in [(-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)]:
+                pts += [cx + x * w / 2, cy + y * h / 2]
+        else:
+            for k in range(8):
+                pts += [cx - 140 + k * 40, cy + (30 if k % 2 else -30)]
+        strokes.append([tool] + [min(800, max(0, round(v))) for v in pts])
+    return strokes
+
+
+def play_relay(act, pid, g):
+    t = g.get("task")
+    if not t or t.get("mine") or random.random() < 0.5:   # 사람처럼 조금씩 늦게 냄
+        return
+    if g["phase"] == "word":
+        act(type="submit", text=random.choice(t["suggest"]))
+    elif g["phase"] == "draw":
+        act(type="submit", strokes=doodle())
+    elif g["phase"] == "guess":
+        act(type="submit", text=random.choice(BOT_GUESSES))
+
+
+PLAYERS = {"traitors": play_traitors, "cipher": play_cipher, "relay": play_relay}
 
 
 def main():
