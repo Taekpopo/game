@@ -432,8 +432,11 @@ def relay_submit(g, p, rng):
     if g.phase == "draw":
         g.act(p, "submit", {"strokes": relay_strokes(rng)})
     elif g.phase == "word":
-        t = g.view_for(p)["task"]
-        g.act(p, "submit", {"text": rng.choice(t["suggest"]) if rng.random() < 0.7 else f"직접[{p}]"})
+        opts = g.view_for(p)["task"]["suggest"]
+        if any(o.get("wild") for o in opts) and rng.random() < 0.6:
+            g.act(p, "submit", {"text": f"직접[{p}]"})          # '아무거나' 카드 → 직접 쓰기
+        else:
+            g.act(p, "submit", {"text": rng.choice([o["word"] for o in opts if not o.get("wild")])})
     else:
         g.act(p, "submit", {"text": f"추측[{g.step}/{p}]"})
 
@@ -458,6 +461,10 @@ def relay_check_step(g):
         assert g.performer(t["chain"], s) == p
         if s == 0:
             assert t["prev"] is None and len(t["suggest"]) == relay.SUGGEST
+            cats = [o["cat"] for o in t["suggest"]]
+            assert len(set(cats)) == len(cats), "추천 카드는 서로 다른 카테고리"
+            assert sum(1 for o in t["suggest"] if o.get("wild")) <= 1
+            assert t["suggest"][0].get("wild") is None, "'아무거나'만 있는 묶음이 생김"
         else:
             prev = g.chains[t["chain"]][s - 1]
             assert t["prev"]["by"] == prev["by"] and t["prev"]["kind"] == prev["kind"]
@@ -537,11 +544,14 @@ def play_relay(n, rng, timed):
     while g.phase != "end":
         s = g.step
         relay_check_step(g)
-        if g.phase == "word" and rng.random() < 0.3:
-            p = rng.choice(g.order)
-            old = list(g.suggest[p])
-            g.act(p, "reroll", {})
-            assert g.suggest[p] != old
+        if g.phase == "word":
+            for p in g.order:
+                while g.rerolls[p] and rng.random() < 0.3:
+                    old = {o["word"] for o in g.suggest[p]}
+                    g.act(p, "reroll", {})
+                    assert not old & {o["word"] for o in g.suggest[p] if not o.get("wild")}, "다른 제시어인데 같은 단어"
+                if not g.rerolls[p]:
+                    expect_error(lambda: g.act(p, "reroll", {}), "다른 제시어 횟수 제한 없음")
         todo = g.order[:]
         rng.shuffle(todo)
         lag = set(rng.sample(todo, rng.randint(1, 2))) if rng.random() < 0.4 else set()
@@ -631,20 +641,52 @@ def test_relay_rules():
     assert relay.lobby_view(s, 4)["steps"] == 5 and relay.lobby_view(s, 4)["even"]
     assert relay.lobby_view(s, 2)["errors"] and not relay.lobby_view(s, 3)["errors"]
 
-    # 제시어 목록 · 추천은 서로 겹치지 않음
-    assert len(set(relay.WORDS)) == len(relay.WORDS) > 200
-    assert all(0 < len(w) <= relay.MAX_WORD and "\n" not in w for w in relay.WORDS)
-    g = relay.create(players(12), relay.default_settings(), rng=random.Random(1))
-    words = [w for p in g.order for w in g.suggest[p]]
-    assert len(words) == len(set(words)) == 36
-    for _ in range(300):
-        g.act("p0", "reroll", {})
-        now = [w for p in g.order for w in g.suggest[p]]
-        assert len(set(now)) == 36
+    # 제시어 목록: 카테고리별, 중복 없음, 길이 제한
+    words = [w for _, w in relay.WORDS]
+    assert len(set(words)) == len(words) > 400, [w for w in words if words.count(w) > 1]
+    assert all(0 < len(w) <= relay.MAX_WORD and "\n" not in w for w in words)
+    assert relay.WILD not in words and len(relay.CATEGORIES) >= relay.SUGGEST
+    for cat in ("영화", "드라마·예능", "책·동화"):
+        assert len(relay.CATEGORIES[cat]) >= 40, cat
+    assert len(relay.CATEGORIES["동물·음식·물건"]) >= 200
+
+    # 추천 카드: 12명이 모두 다른 단어, 다른 제시어는 3번까지, 많이 돌려도 겹치지 않음
+    wild_sets = 0
+    for seed in range(200):
+        g = relay.create(players(12), relay.default_settings(), rng=random.Random(seed))
+        for p in g.order:
+            for _ in range(relay.REROLLS):
+                g.act(p, "reroll", {})
+            expect_error(lambda: g.act(p, "reroll", {}), "다른 제시어 4번째 허용")
+        shown = [o["word"] for p in g.order for o in g.suggest[p] if not o.get("wild")]
+        assert len(shown) == len(set(shown)), "추천 단어가 사람끼리 겹침"
+        wild_sets += sum(1 for p in g.order if any(o.get("wild") for o in g.suggest[p]))
+    assert 0.1 < wild_sets / (200 * 12) < 0.3, wild_sets
+
+    # 고를 수 있는 것: 추천 카드의 단어, 또는 '아무거나' 카드가 있을 때만 직접 쓴 단어
+    g = relay.create(players(3), relay.default_settings(), rng=random.Random(3))
+    g.suggest["p0"] = [{"word": "기생충", "cat": "영화"}, {"word": "타짜", "cat": "영화"},
+                       {"word": "귀가 얇다", "cat": "속담·관용구"}, {"word": "피자", "cat": "음식"}]
     expect_error(lambda: g.act("p0", "submit", {"text": "   "}), "빈 제시어")
-    g.act("p0", "submit", {"text": "가" * 100})
-    assert g.chains[0][0]["text"] == "가" * relay.MAX_WORD
+    expect_error(lambda: g.act("p0", "submit", {"text": "내 마음대로"}), "'아무거나' 없이 직접 쓰기 허용")
+    g.act("p0", "submit", {"text": " 귀가   얇다 "})
+    assert g.chains[0][0]["text"] == "귀가 얇다" and g.chains[0][0]["cat"] == "속담·관용구"
+    assert g.view_for("p0")["task"]["mine"]["cat"] == "속담·관용구"
     expect_error(lambda: g.act("p0", "reroll", {}), "낸 뒤 제시어 바뀜")
+    g.suggest["p1"] = [{"word": "괴물", "cat": "영화"}, {"word": relay.WILD, "cat": relay.WILD_CAT, "wild": True}]
+    expect_error(lambda: g.act("p1", "submit", {"text": relay.WILD}), "'아무거나'를 그대로 냄")
+    g.act("p1", "submit", {"text": "가" * 100})
+    e = g.chains[1][0]
+    assert e["text"] == "가" * relay.MAX_WORD and e["free"] and e["cat"] == relay.WILD_CAT
+    g.act("p1", "unsubmit", {})
+    g.act("p1", "submit", {"text": "괴물"})
+    assert not g.chains[1][0].get("free")
+    g.suggest["p2"] = [{"word": relay.WILD, "cat": relay.WILD_CAT, "wild": True}, {"word": "명량", "cat": "영화"}]
+    g.act("p0", "force", {"is_host": True})
+    assert g.chains[2][0]["text"] == "명량" and g.chains[2][0]["auto"], "자동 선택이 '아무거나'를 고름"
+    assert g.phase == "draw" and g.view_for("p0")["task"]["prev"]["cat"] in ("영화", "속담·관용구", "음식")
+
+    g = relay.create(players(12), relay.default_settings(), rng=random.Random(1))
     expect_error(lambda: g.act("p0", "rv_next", {"is_host": True}), "게임 중 리뷰")
     expect_error(lambda: g.act("p0", "fly", {}), "알 수 없는 요청")
     expect_error(lambda: g.act("nobody", "submit", {"text": "x"}), "참가자가 아닌데 냄")
@@ -654,8 +696,10 @@ def test_relay_rules():
     clock = FakeClock()
     g = relay.create(players(3), {"draw_time": 60, "guess_time": 0}, rng=random.Random(2), clock=clock)
     assert g.deadline is None
+    first = {}
     for p in g.order:
-        g.act(p, "submit", {"text": "사과"})
+        first[p] = next(o["word"] for o in g.suggest[p] if not o.get("wild"))
+        g.act(p, "submit", {"text": first[p]})
     assert g.phase == "draw" and g.deadline == clock.t + 60
     assert g.view_for("p0")["left"] == 60
     g.act("p0", "submit", {"strokes": [[1, 1, 1, 50, 50]]})
@@ -690,7 +734,7 @@ def test_relay_rules():
     g.act("p2", "submit", {"text": "배"})
     assert g.phase == "end" and g.review == {"chain": 0, "step": 0, "all": False}
     v = g.view_for("p1")
-    assert "task" not in v and v["review"]["chains"][0]["entries"][0]["text"] == "사과"
+    assert "task" not in v and v["review"]["chains"][0]["entries"][0]["text"] == first["p0"]
     print("  [그림 릴레이] 그림 검사 · 설정 · 추천 제시어 · 고치기 · 그림 공개 범위 · 시간 제한 확인")
 
 
@@ -717,7 +761,9 @@ def test_http_big_drawing():
         c = call("/api/join", {"room": code, "name": "다"})[1]["pid"]
         assert call("/api/action", {"room": code, "pid": a, "type": "start"})[0] == 200
         for p in (a, b, c):
-            call("/api/action", {"room": code, "pid": p, "type": "submit", "text": "고양이"})
+            _, st = call(f"/api/state?room={code}&pid={p}")
+            w = next(o["word"] for o in st["game"]["task"]["suggest"] if not o.get("wild"))
+            assert call("/api/action", {"room": code, "pid": p, "type": "submit", "text": w})[0] == 200
         rng = random.Random(5)
         big = [[1] + [rng.randint(0, 800) if i % 2 == 0 else rng.randint(0, 600) for i in range(4000)] for _ in range(12)]
         assert len(json.dumps(big)) > 64 * 1024
@@ -868,7 +914,8 @@ def test_server_flow():
     g.clock = clock
     expect_error(lambda: server.api_blob(code3, host3, "0.1.1"), "없는 그림")
     for p in pids3:
-        server.api_action({"room": code3, "pid": p, "type": "submit", "text": "고양이"})
+        w = next(o["word"] for o in server.api_state(code3, p)["game"]["task"]["suggest"] if not o.get("wild"))
+        server.api_action({"room": code3, "pid": p, "type": "submit", "text": w})
     assert g.phase == "draw" and g.deadline == clock.t + 45
     # 클라이언트가 is_host를 보내도 서버가 덮어씀
     expect_error(lambda: server.api_action({"room": code3, "pid": others[0], "type": "force", "is_host": True}), "방장 사칭")
@@ -887,11 +934,49 @@ def test_server_flow():
     for p in pids3:
         chains = server.api_state(code3, p)["game"]["review"]["chains"]
         assert all(len(c["entries"]) == g.steps for c in chains)
-    server.api_join({"room": code3, "name": "늦게온사람"})     # 리뷰 중에는 들어올 수 있음
+
+    # --- 게임이 끝난 뒤: 각자 대기실로 가기 (모든 게임 공통) ---
+    late = server.api_join({"room": code3, "name": "늦게온사람"})["pid"]   # 끝난 뒤 들어온 사람은 대기실에서 시작
+    st = server.api_state(code3, late)
+    assert st["game"] is None and st["last_game"]
+    watching = {p["id"]: p["watching"] for p in st["players"]}
+    assert all(watching[p] for p in pids3) and not watching[late]
+    server.api_action({"room": code3, "pid": others[0], "type": "to_lobby"})
+    st = server.api_state(code3, others[0])
+    assert st["game"] is None and st["last_game"]
+    assert server.api_state(code3, others[1])["game"]["phase"] == "end", "다른 사람까지 대기실로 감"
+    server.api_action({"room": code3, "pid": others[0], "type": "to_result"})          # 결과 다시 보기
+    assert server.api_state(code3, others[0])["game"]["review"]["all"]
+    server.api_action({"room": code3, "pid": others[0], "type": "to_lobby"})
+    server.api_action({"room": code3, "pid": host3, "type": "to_lobby"})
+    server.api_action({"room": code3, "pid": host3, "type": "settings", "draw_time": 60})   # 결과가 남아 있어도 설정 가능
+    assert room3.settings["draw_time"] == 60 and room3.game is g
+    for p in others[1:]:
+        server.api_action({"room": code3, "pid": p, "type": "to_lobby"})
+    assert room3.game is None and not room3.back, "모두 대기실로 갔는데 끝난 게임이 남음"
+    assert not server.api_state(code3, host3)["last_game"]
+    expect_error(lambda: server.api_action({"room": code3, "pid": host3, "type": "to_result"}), "결과가 없는데 다시 보기")
+    server.api_action({"room": code3, "pid": host3, "type": "to_lobby"})               # 이미 대기실이면 그대로
+
     server.api_action({"room": code3, "pid": host3, "type": "start"})
-    assert room3.game is not g and room3.game.phase == "word" and room3.game.n == 5
-    assert room3.game.gid != g.gid
-    print("  [서버] 게임 목록 · 방 생성(게임별) · 참가 · 설정 · 시작 · 재접속 · 진행 · 재시작 · 중단 · 그림 받기 · 시간 종료 확인")
+    g2 = room3.game
+    assert g2.n == 5 and g2.gid != g.gid
+    expect_error(lambda: server.api_action({"room": code3, "pid": others[0], "type": "to_lobby"}), "게임 중에 대기실로 감")
+    while g2.phase != "end":
+        server.api_action({"room": code3, "pid": host3, "type": "force"})
+    server.api_action({"room": code3, "pid": others[0], "type": "to_lobby"})
+    server.api_action({"room": code3, "pid": host3, "type": "start"})                   # 결과를 보던 사람도, 대기실 사람도
+    assert all(server.api_state(code3, p)["game"]["phase"] == "word" for p in pids3 + [late])
+    g3 = room3.game
+    while g3.phase != "end":
+        server.api_action({"room": code3, "pid": host3, "type": "force"})
+    for p in pids3 + [late]:
+        if p != others[2]:
+            server.api_action({"room": code3, "pid": p, "type": "to_lobby"})
+    assert room3.game is g3
+    server.api_action({"room": code3, "pid": others[2], "type": "leave"})              # 마지막으로 결과 보던 사람이 나감
+    assert room3.game is None
+    print("  [서버] 게임 목록 · 방 생성(게임별) · 참가 · 설정 · 시작 · 재접속 · 진행 · 재시작 · 중단 · 그림 받기 · 시간 종료 · 각자 대기실로 확인")
 
 
 if __name__ == "__main__":

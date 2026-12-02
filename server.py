@@ -38,6 +38,7 @@ class Room:
         self.players = []       # [{id, name, seen}]
         self.host = None
         self.game = None
+        self.back = set()       # 게임이 끝난 뒤 먼저 대기실로 돌아간 사람 (나머지는 결과 화면을 계속 봄)
         self.chat = []
         self.chat_seq = 0
         self.touched = time.time()
@@ -58,6 +59,15 @@ class Room:
     def in_progress(self):
         return self.game is not None and self.game.phase != "end"
 
+    def ended(self):
+        return self.game is not None and self.game.phase == "end"
+
+    def settle(self):
+        """끝난 게임의 결과를 보는 사람이 아무도 없으면 게임을 정리한다."""
+        if self.ended() and all(p["id"] in self.back for p in self.players):
+            self.game = None
+            self.back.clear()
+
     def system(self, text):
         self.chat_seq += 1
         self.chat.append({"seq": self.chat_seq, "name": None, "text": text, "t": time.time()})
@@ -67,14 +77,18 @@ class Room:
         return self.module.lobby_view(self.settings, len(self.players))
 
     def view_for(self, pid):
+        ended = self.ended()
+        in_lobby = self.game is None or pid in self.back
         return {
             "room": self.code,
             "game_type": self.game_type,
             "you": pid,
             "host": self.host,
-            "players": [{"id": p["id"], "name": p["name"], "online": self.online(p)} for p in self.players],
+            "players": [{"id": p["id"], "name": p["name"], "online": self.online(p),
+                         "watching": ended and p["id"] not in self.back} for p in self.players],
             "lobby": self.lobby(),
-            "game": self.game.view_for(pid) if self.game else None,
+            "game": None if in_lobby else self.game.view_for(pid),
+            "last_game": ended and in_lobby,      # 대기실에서 '지난 게임 결과 다시 보기' 가능
             "chat": self.chat[-60:],
         }
 
@@ -158,6 +172,8 @@ def api_join(data):
         raise GameError(f"방이 가득 찼습니다. (최대 {room.max_players}명)")
     pid = secrets.token_urlsafe(12)
     room.players.append({"id": pid, "name": name, "seen": time.time()})
+    if room.game:
+        room.back.add(pid)      # 끝난 게임 결과 대신 대기실에서 시작
     room.system(f"{name}님이 들어왔습니다.")
     return {"room": room.code, "pid": pid}
 
@@ -191,11 +207,14 @@ def api_blob(room_code, pid, ref):
 
 def remove_player(room, pid):
     room.players = [x for x in room.players if x["id"] != pid]
+    room.back.discard(pid)
     if room.host == pid and room.players:
         room.host = room.players[0]["id"]
         room.system(f"{room.players[0]['name']}님이 새 방장이 되었습니다.")
     if not room.players:
         ROOMS.pop(room.code, None)
+    else:
+        room.settle()
 
 
 def api_action(data):
@@ -233,7 +252,7 @@ def api_action(data):
         return {}
     if kind == "settings":
         require_host(room, pid)
-        if room.game:
+        if room.in_progress():
             raise GameError("게임 중에는 설정을 바꿀 수 없습니다.")
         room.settings = room.module.update_settings(room.settings, data, len(room.players))
         return {}
@@ -245,6 +264,7 @@ def api_action(data):
         if errors:
             raise GameError(errors[0])
         room.game = room.module.create([(p["id"], p["name"]) for p in room.players], room.settings)
+        room.back.clear()       # 결과를 보던 사람·대기실에 있던 사람 모두 새 게임으로
         room.system("게임이 시작되었습니다!")
         return {}
     if kind == "abort":
@@ -254,6 +274,20 @@ def api_action(data):
         if room.in_progress():
             room.system("방장이 게임을 중단했습니다.")
         room.game = None
+        room.back.clear()
+        return {}
+    # ----- 게임이 끝난 뒤: 각자 대기실로 가거나 결과 다시 보기 -----
+    if kind == "to_lobby":
+        if room.in_progress():
+            raise GameError("게임이 끝난 뒤에 대기실로 갈 수 있습니다.")
+        if room.game:
+            room.back.add(pid)
+            room.settle()
+        return {}
+    if kind == "to_result":
+        if not room.ended():
+            raise GameError("다시 볼 게임 결과가 없습니다.")
+        room.back.discard(pid)
         return {}
 
     # ----- 게임 진행 (각 게임 모듈이 처리) -----

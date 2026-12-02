@@ -96,7 +96,11 @@ def play_relay(act, pid, g):
     if not t or t.get("mine") or random.random() < 0.5:   # 사람처럼 조금씩 늦게 냄
         return
     if g["phase"] == "word":
-        act(type="submit", text=random.choice(t["suggest"]))
+        opts = t["suggest"]
+        if any(o.get("wild") for o in opts):
+            act(type="submit", text=random.choice(["춤추는 봇", "고장 난 로봇", "봇의 하루"]))   # '아무거나' 카드
+        else:
+            act(type="submit", text=random.choice([o["word"] for o in opts]))
     elif g["phase"] == "draw":
         act(type="submit", strokes=doodle())
     elif g["phase"] == "guess":

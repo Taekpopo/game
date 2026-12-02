@@ -98,12 +98,13 @@ const isHost = () => S && S.host === S.you;
 const nameOf = id => esc((S.game && S.game.names && S.game.names[id]) || (S.players.find(p => p.id === id) || {}).name || '?');
 const isOnline = id => (S.players.find(p => p.id === id) || {}).online;
 
-/** 게임이 끝났을 때 방장에게 보여줄 버튼 */
+/** 게임이 끝났을 때 보여줄 버튼. '대기실로 가기'는 누구나 각자 누를 수 있다. */
 function endActions() {
   return isHost()
     ? `<button class="primary big" data-act="start">같은 멤버로 바로 다시 하기</button>
-       <button class="ghost" data-act="abort">대기실로 (설정 변경)</button>`
-    : '<span class="hint">방장이 다음 게임을 준비하는 중…</span>';
+       <button class="ghost" data-act="to-lobby">대기실로 가기 (설정 변경)</button>`
+    : `<button class="ghost big" data-act="to-lobby">대기실로 가기</button>
+       <span class="hint">방장이 새 게임을 시작하면 자동으로 함께 들어갑니다.</span>`;
 }
 
 // ---------------------------------------------------------------- 렌더링
@@ -183,12 +184,14 @@ function renderLobby() {
   const lb = S.lobby;
   const host = isHost();
   const n = S.players.length;
+  const watching = S.players.filter(p => p.watching).length;
   const players = S.players.map(p => `
     <li class="pl ${p.online ? '' : 'off'}">
       <span class="dot" title="${p.online ? '접속 중' : '연결 끊김'}"></span>
       <span class="nm">${esc(p.name)}</span>
       ${p.id === S.host ? '<span class="tag host">방장</span>' : ''}
       ${p.id === S.you ? '<span class="tag me">나</span>' : ''}
+      ${p.watching ? '<span class="tag wait">결과 보는 중</span>' : ''}
       ${host && p.id !== S.you ? `<button class="mini ghost" data-act="kick" data-target="${esc(p.id)}">내보내기</button>` : ''}
     </li>`).join('');
   return `
@@ -196,10 +199,12 @@ function renderLobby() {
     <div class="card-head"><h2>${esc(info.icon)} ${esc(info.title)} 대기실</h2><span class="count">${n} / ${info.max}명</span></div>
     <ul class="plist">${players}</ul>
     ${n < info.min ? `<p class="hint">시작하려면 ${info.min - n}명이 더 필요합니다. 위의 <b>초대 링크 복사</b>로 친구를 부르세요.</p>` : ''}
+    ${watching ? `<p class="hint">아직 지난 게임 결과를 보는 사람이 ${watching}명 있어요. 게임을 시작하면 함께 들어옵니다.</p>` : ''}
     <div class="actions">
       ${host
         ? `<button class="primary big" data-act="start" ${lb.errors.length ? 'disabled' : ''}>게임 시작</button>`
         : '<span class="hint">방장이 게임을 시작하기를 기다리는 중…</span>'}
+      ${S.last_game ? '<button class="ghost" data-act="to-result">지난 게임 결과 다시 보기</button>' : ''}
       <button class="ghost" data-act="leave">방 나가기</button>
     </div>
     ${lb.errors.map(e => `<div class="err">${esc(e)}</div>`).join('')}
@@ -318,6 +323,8 @@ const CORE_ACTIONS = {
     if (S.game && S.game.phase !== 'end' && !confirm('진행 중인 게임을 중단할까요?')) return;
     return act('abort');
   },
+  'to-lobby': () => act('to_lobby'),
+  'to-result': () => act('to_result'),
   home: () => {
     if (S) { toast('방에서 나가려면 대기실의 "방 나가기"를 누르세요.'); return; }
     render(true);

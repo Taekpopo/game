@@ -16,7 +16,7 @@
   const state = { view: null };          // 리뷰에서 직접 고른 스케치북 (null = 지금 넘기는 스케치북 따라가기)
   const blobs = new Map();               // 'gid|ref' → 선 데이터
   const loading = new Map();
-  const local = { key: '', text: '', autoSent: '', sending: false, deadline: null, follow: '', overlayUrl: null };
+  const local = { key: '', text: '', autoSent: '', sending: false, deadline: null, follow: '', overlayUrl: null, wild: '' };
   let pad = null;
   let ticker = null;
 
@@ -219,7 +219,8 @@
     return `
     <ol class="howto">
       <li>모두 <b>동시에</b> 진행합니다. 각자 자기 <b>스케치북</b>을 한 권씩 가지고 시작해요.</li>
-      <li><b>1단계:</b> 추천 제시어 중 하나를 고르거나 직접 써서 내 스케치북의 첫 장을 채웁니다.</li>
+      <li><b>1단계:</b> 영화·드라마·책·노래·속담·엉뚱한 장면 등 서로 다른 카테고리의 <b>제시어 카드 4장</b> 중 하나를 골라 내 스케치북의 첫 장을 채웁니다.
+        <b>아무거나</b> 카드가 나오면 원하는 제시어를 직접 쓸 수 있어요. 다른 카드 보기는 한 게임에 3번까지.</li>
       <li>그다음부터 스케치북이 <b>옆 사람에게 한 칸씩</b> 넘어갑니다. 받은 스케치북의 <b>바로 앞 장만</b> 보고,
         글이면 <b>그림으로 그리고</b>, 그림이면 <b>무엇인지 적습니다</b>. 그보다 앞 장은 볼 수 없어요.</li>
       <li>그림은 <b>검은 펜 하나</b>로 간단히 스케치합니다. (가는 펜 · 굵은 펜 · 지우개) 글자나 숫자는 쓰지 마세요.</li>
@@ -277,20 +278,28 @@
       sub = '이번 게임에는 참가하지 않았습니다. 게임이 끝나면 리뷰를 함께 볼 수 있어요.';
     } else if (g.phase === 'word') {
       if (!t.mine) {
-        title = '내 스케치북의 제시어를 정하세요';
-        sub = '추천 제시어를 누르거나 직접 써 주세요. 다른 사람들이 이 제시어를 그리고 맞히게 됩니다. 리뷰 전까지는 나만 볼 수 있어요.';
+        const hasWild = t.suggest.some(o => o.wild);
+        const open = hasWild && local.wild === `${g.gid}:${g.step}`;
+        title = '내 스케치북의 제시어를 고르세요';
+        sub = '카드 하나를 고르면 다른 사람들이 그 제시어를 그리고 맞히게 됩니다. 리뷰 전까지는 나만 볼 수 있어요.' +
+          (hasWild ? '<div class="rl-wildnote">🎉 <b>아무거나</b> 카드가 나왔어요! 누르면 원하는 제시어를 직접 쓸 수 있어요.</div>' : '');
         body = `
-          <div class="rl-suggest">
-            ${t.suggest.map(w => `<button class="rl-word" data-act="rl-pick" data-word="${esc(w)}">${esc(w)}</button>`).join('')}
-            <button class="ghost mini" data-act="rl-reroll">↻ 다른 제시어</button>
+          <div class="rl-cards">
+            ${t.suggest.map(o => o.wild
+              ? `<button class="rl-card wild ${open ? 'on' : ''}" data-act="rl-wild"><span class="rl-cat">${esc(o.cat)}</span><b>${esc(o.word)} ✍️</b><small>직접 쓰기</small></button>`
+              : `<button class="rl-card" data-act="rl-pick" data-word="${esc(o.word)}"><span class="rl-cat">${esc(o.cat)}</span><b>${esc(o.word)}</b></button>`).join('')}
           </div>
-          <div class="row rl-write">
-            <input id="rl-text" maxlength="${meta().max_word}" placeholder="직접 쓰기 (예: 춤추는 고양이)" value="${esc(local.text)}" autocomplete="off">
+          ${open ? `<div class="row rl-write">
+            <input id="rl-text" maxlength="${meta().max_word}" placeholder="그리고 싶은 제시어를 직접 써 주세요" value="${esc(local.text)}" autocomplete="off">
             <button class="primary" data-act="rl-send">정하기</button>
+          </div>` : ''}
+          <div class="actions">
+            <button class="ghost mini" data-act="rl-reroll" ${t.rerolls ? '' : 'disabled'}>↻ 다른 제시어 보기 (${t.rerolls}번 남음)</button>
           </div>`;
       } else {
         title = '제시어를 정했어요';
-        sub = `내 제시어: <b class="rl-quote">${esc(t.mine.text)}</b><div class="hint">다른 사람들을 기다리는 중…</div>`;
+        sub = `내 제시어: <b class="rl-quote">${esc(t.mine.text)}</b> <span class="rl-cat">${esc(t.mine.cat || '')}</span>
+          <div class="hint">다른 사람들을 기다리는 중…</div>`;
         body = '<div class="actions"><button class="ghost" data-act="rl-edit">다시 고르기</button></div>';
       }
     } else if (g.phase === 'draw') {
@@ -298,7 +307,7 @@
       const prompt = p.skipped ? '(빈칸)' : p.text;
       const promptBox = `
         <div class="rl-prompt">
-          <span class="hint">${nameOf(p.by)}님이 ${p.by === t.owner && g.step === 1 ? '정한 제시어' : '적은 내용'}</span>
+          <span class="hint">${nameOf(p.by)}님이 ${g.step === 1 ? '정한 제시어' : '적은 내용'}${g.step === 1 && p.cat ? ` · <span class="rl-cat">${esc(p.cat)}</span>` : ''}</span>
           <div class="rl-quote">${esc(prompt)}</div>
           ${p.skipped ? '<div class="hint">앞 사람이 시간 안에 적지 못했어요. 자유롭게 아무거나 그려 주세요.</div>' : ''}
         </div>`;
@@ -419,7 +428,7 @@
       const inp = document.getElementById('rl-text');
       const text = ((inp ? inp.value : local.text) || '').trim();
       if (!text && !auto) {
-        toast(g.phase === 'word' ? '제시어를 고르거나 써 주세요.' : '답을 적어 주세요.');
+        toast(g.phase === 'word' ? '쓰고 싶은 제시어를 입력해 주세요.' : '답을 적어 주세요.');
         if (inp) inp.focus();
         return;
       }
@@ -435,14 +444,15 @@
     if (t.mine.kind === 'draw') {
       try { pad.load(await loadBlob(g.gid, t.mine.ref)); } catch (e) { toast(e.message); return; }
     } else {
-      local.text = t.mine.text || '';
+      local.text = t.mine.free || g.phase === 'guess' ? (t.mine.text || '') : '';
+      if (t.mine.free) local.wild = `${g.gid}:${g.step}`;     // 직접 쓴 제시어였으면 입력칸을 다시 열어 둠
     }
     saveDraft();
     await act('unsubmit');
   }
 
   // ------------------------------------------------------------ 리뷰
-  const label = (e, s) => (s === 0 ? '제시어' : e.kind === 'draw' ? '그림' : '추측');
+  const label = (e, s) => (s === 0 ? '제시어' + (e.cat ? ` · ${e.cat}` : '') : e.kind === 'draw' ? '그림' : '추측');
   const norm = s => String(s || '').replace(/\s+/g, '').toLowerCase();
 
   function pageHtml(e, s, fresh) {
@@ -504,7 +514,7 @@
         <div class="sub">${rv.all
           ? '스케치북을 골라 다시 보거나, <b>이미지로 저장</b>해 보세요.'
           : `지금은 <b>${nameOf(owner)}님의 스케치북</b>을 넘기는 중입니다. (${cur + 1} / ${g.order.length}권)`}</div>
-        ${rv.all ? `<div class="actions">${endActions()}</div>` : ''}
+        <div class="actions">${rv.all ? endActions() : '<button class="ghost mini" data-act="to-lobby">먼저 대기실로 가기</button>'}</div>
       </section>`;
 
     return banner + `
@@ -746,11 +756,18 @@
     reset() {
       state.view = null;
       blobs.clear();
-      local.key = ''; local.autoSent = ''; local.follow = ''; local.lastFresh = '';
+      local.key = ''; local.autoSent = ''; local.follow = ''; local.lastFresh = ''; local.wild = '';
       closeOverlay();
     },
     actions: {
       'rl-pick': b => act('submit', { text: b.dataset.word }),
+      'rl-wild': () => {
+        const g = S.game;
+        local.wild = `${g.gid}:${g.step}`;
+        render(true);
+        const inp = document.getElementById('rl-text');
+        if (inp) inp.focus();
+      },
       'rl-reroll': () => act('reroll'),
       'rl-send': () => send(false),
       'rl-edit': () => edit(),

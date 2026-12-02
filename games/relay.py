@@ -2,7 +2,8 @@
 
 규칙 요약
   - 모두 동시에 진행한다. 각자 자기 스케치북을 한 권씩 가진다.
-  - 1단계: 각자 추천 제시어 중 하나를 고르거나 직접 써서 첫 장을 채운다.
+  - 1단계: 각자 추천 카드(영화·드라마·책·노래·속담 …) 중 하나를 골라 첫 장을 채운다.
+          '아무거나' 카드가 나오면 제시어를 직접 쓸 수 있다. '다른 제시어'는 한 게임에 3번까지.
   - 그다음부터 스케치북이 한 칸씩 옆 사람에게 넘어가며
       그리기(바로 앞 장의 글을 보고 그림) ↔ 맞히기(바로 앞 장의 그림만 보고 무엇인지 적기)
     를 번갈아 한다. 그보다 앞 장은 볼 수 없다.
@@ -19,6 +20,7 @@ import secrets
 import time
 
 from .common import GameError
+from .relay_words import CATEGORIES
 
 INFO = {
     "id": "relay",
@@ -36,45 +38,17 @@ MAX_POINTS = 25000                  # 그림 하나의 최대 점 개수
 MAX_STROKES = 4000
 MAX_WORD = 30
 MAX_GUESS = 40
-SUGGEST = 3                         # 1단계에서 보여줄 추천 제시어 수
+SUGGEST = 4                         # 1단계에서 보여줄 추천 제시어 카드 수 (서로 다른 카테고리)
 GRACE = 8                           # 시간이 끝난 뒤 자동 제출을 기다려 주는 초
 DRAW_TIMES = (0, 45, 60, 90, 120, 180)
 GUESS_TIMES = (0, 30, 45, 60, 90)
 PLAY_PHASES = ("word", "draw", "guess")
 
-WORDS = tuple(w.strip() for w in """
-고양이, 강아지, 기린, 펭귄, 문어, 거북이, 코끼리, 낙타, 상어, 고래, 부엉이, 공룡, 달팽이, 거미, 나비,
-꿀벌, 캥거루, 판다, 원숭이, 토끼, 사자, 뱀, 악어, 앵무새, 오리, 돼지, 닭, 젖소, 얼룩말, 양, 해파리,
-불가사리, 고슴도치, 다람쥐, 박쥐, 개구리, 홍학, 하마, 북극곰, 두더지, 무지개, 화산, 번개, 눈사람,
-선인장, 해바라기, 폭포, 사막, 무인도, 보름달, 별똥별, 먹구름, 회오리바람, 단풍, 벚꽃, 버섯, 네잎클로버,
-피자, 김밥, 떡볶이, 라면, 햄버거, 아이스크림, 수박, 바나나, 파인애플, 치킨, 핫도그, 도넛, 생일 케이크,
-팝콘, 초밥, 만두, 계란 프라이, 붕어빵, 솜사탕, 팥빙수, 샌드위치, 포도, 딸기, 당근, 옥수수, 브로콜리,
-커피, 우유, 치즈, 식빵, 삼겹살, 짜장면, 호떡, 김치, 막대사탕, 감자튀김, 군고구마, 와플,
-우산, 안경, 손목시계, 자전거, 비행기, 잠수함, 로켓, 기차, 열기구, 헬리콥터, 흔들의자, 이층 침대,
-냉장고, 세탁기, 선풍기, 텔레비전, 스마트폰, 노트북, 카메라, 헤드폰, 마이크, 기타, 피아노, 드럼,
-망원경, 현미경, 자석, 전구, 가위, 연필, 칫솔, 거울, 열쇠, 자물쇠, 사다리, 망치, 양초, 풍선, 가오리연,
-왕관, 반지, 넥타이, 밀짚모자, 장화, 양말, 배낭, 돋보기, 나침반, 보물 지도, 보물 상자, 낙하산, 신호등,
-소화기, 텐트, 모닥불, 썰매, 스케이트보드, 볼링, 축구공, 트로피, 주사위, 체스, 퍼즐, 로봇, 모래시계,
-확성기, 리모컨, 변기, 욕조, 청소기, 다리미, 우체통, 자판기, 회전의자,
-외계인, 유령, 마녀, 해적, 인어, 용, 유니콘, 산타클로스, 허수아비, 미라, 좀비, 슈퍼히어로, 닌자,
-카우보이, 우주비행사, 소방관, 경찰관, 요리사, 의사, 화가, 마술사, 광대, 발레리나, 권투 선수, 왕,
-공주, 기사, 탐정, 도둑, 천사, 도깨비, 요정, 거인, 마법사, 원시인,
-놀이공원, 롤러코스터, 회전목마, 병원, 학교, 도서관, 수영장, 동물원, 캠핑장, 등대, 성, 피라미드,
-이글루, 찜질방, 노래방, 편의점, 지하철, 엘리베이터, 에스컬레이터, 공항, 주유소, 세차장, 결혼식장,
-미용실, 치과, 영화관, 우주 정거장, 해적선, 시골 마을,
-줄넘기, 낚시, 요가, 스키, 서핑, 번지점프, 낮잠, 코골이, 재채기, 하품, 딸꾹질, 셀카, 윙크, 박수,
-눈싸움, 줄다리기, 숨바꼭질, 소풍, 생일 파티, 졸업식, 이사, 야근, 다이어트, 짝사랑, 첫눈, 월요병,
-지각, 시험 공부, 악몽, 방귀, 양치질, 머리 감기, 설거지, 빨래, 장보기, 등산, 마라톤, 줄 서기,
-택배 받기, 길 잃기, 소나기, 정전, 벼락치기, 고백, 김장,
-춤추는 고양이, 화난 감자, 우산 쓴 물고기, 하늘을 나는 돼지, 졸린 사자, 우는 눈사람, 수영하는 기린,
-피자 먹는 공룡, 노래하는 바나나, 달리는 냉장고, 자전거 타는 문어, 모자 쓴 달팽이, 요리하는 곰,
-우주에 간 강아지, 산책하는 로봇, 부끄러운 토마토, 출근하는 펭귄, 운동하는 할머니, 선글라스 낀 태양,
-낮잠 자는 화산, 사랑에 빠진 양말, 시험 보는 외계인, 화장실 급한 코끼리,
-그림의 떡, 우물 안 개구리, 누워서 떡 먹기, 식은 죽 먹기, 금강산도 식후경, 원숭이도 나무에서 떨어진다,
-소 잃고 외양간 고친다, 발 없는 말이 천 리 간다, 하늘의 별 따기, 고래 싸움에 새우 등 터진다,
-꿩 먹고 알 먹고, 티끌 모아 태산, 낮말은 새가 듣고 밤말은 쥐가 듣는다, 백지장도 맞들면 낫다,
-등잔 밑이 어둡다, 바늘 도둑이 소도둑 된다, 귀가 얇다, 발이 넓다, 눈이 높다, 입이 무겁다, 간이 크다
-""".replace("\n", " ").split(",") if w.strip())
+WORDS = [(cat, w) for cat, ws in CATEGORIES.items() for w in ws]    # 제시어 목록은 relay_words.py
+WILD = "아무거나"            # 이 카드가 나오면 제시어를 직접 쓸 수 있다
+WILD_CAT = "자유"
+WILD_CHANCE = 0.2            # 추천 카드 묶음에 '아무거나'가 들어갈 확률
+REROLLS = 3                  # 한 게임에서 '다른 제시어'를 누를 수 있는 횟수
 
 
 def chain_length(n):
@@ -206,6 +180,7 @@ class RelayGame:
         self.ver = 0
         self.used = set()
         self.suggest = {p: self._pick_words() for p in self.order}
+        self.rerolls = {p: REROLLS for p in self.order}
         self.review = {"chain": 0, "step": 0, "all": False}
         self.log = []
         self.step = 0
@@ -225,13 +200,42 @@ class RelayGame:
         return self.clock()
 
     def _pick_words(self):
-        left = [w for w in WORDS if w not in self.used]
-        if len(left) < SUGGEST:
-            self.used = {w for ws in getattr(self, "suggest", {}).values() for w in ws}
-            left = [w for w in WORDS if w not in self.used]
-        pick = self.rng.sample(left, SUGGEST)
-        self.used.update(pick)
-        return pick
+        """서로 다른 카테고리에서 SUGGEST장. WILD_CHANCE 확률로 마지막 한 장은 '아무거나' 카드.
+        한 게임 안에서는 이미 보여준 단어를 다시 보여주지 않는다."""
+        def free(cat):
+            return [w for w in CATEGORIES[cat] if w not in self.used]
+        cats = [c for c in CATEGORIES if free(c)]
+        if len(cats) < SUGGEST:
+            self.used = {o["word"] for opts in getattr(self, "suggest", {}).values() for o in opts}
+            cats = [c for c in CATEGORIES if free(c)]
+        picks = []
+        for cat in self.rng.sample(cats, SUGGEST):
+            w = self.rng.choice(free(cat))
+            self.used.add(w)
+            picks.append({"word": w, "cat": cat})
+        if self.rng.random() < WILD_CHANCE:
+            picks[-1] = {"word": WILD, "cat": WILD_CAT, "wild": True}
+        return picks
+
+    def _auto_word(self, pid):
+        """직접 고르지 못했을 때 쓸 제시어: 추천 카드 중 '아무거나'가 아닌 첫 장"""
+        o = next(o for o in self.suggest[pid] if not o.get("wild"))
+        return {"kind": "text", "text": o["word"], "cat": o["cat"], "skipped": False, "auto": True}
+
+    def _word_entry(self, pid, text, auto):
+        opts = self.suggest[pid]
+        if not text:
+            if not auto:
+                raise GameError("제시어 카드를 골라 주세요.")
+            return self._auto_word(pid)
+        for o in opts:
+            if not o.get("wild") and o["word"] == text:
+                return {"kind": "text", "text": text, "cat": o["cat"], "skipped": False}
+        if any(o.get("wild") for o in opts):
+            if text == WILD:
+                raise GameError("직접 쓸 제시어를 입력해 주세요.")
+            return {"kind": "text", "text": text, "cat": WILD_CAT, "skipped": False, "free": True}
+        raise GameError("추천 카드 중에서 골라 주세요. ('아무거나' 카드가 나오면 직접 쓸 수 있어요)")
 
     def limit(self):
         return {"draw": self.draw_time, "guess": self.guess_time}.get(self.phase, 0)
@@ -274,7 +278,7 @@ class RelayGame:
     def _fill(self, pid):
         """시간이 지났거나 방장이 넘겼을 때 빈 칸 채우기"""
         if self.phase == "word":
-            self._add(pid, {"kind": "text", "text": self.suggest[pid][0], "skipped": False, "auto": True})
+            self._add(pid, self._auto_word(pid))
         elif self.phase == "draw":
             self._add(pid, {"kind": "draw", "strokes": [], "skipped": True})
         else:
@@ -294,17 +298,14 @@ class RelayGame:
         if self.phase == "draw":
             strokes = clean_strokes(data.get("strokes"))
             entry = {"kind": "draw", "strokes": strokes, "skipped": auto and not strokes}
+        elif self.phase == "word":
+            entry = self._word_entry(pid, clean_text(data.get("text"), MAX_WORD), auto)
         else:
-            text = clean_text(data.get("text"), MAX_WORD if self.phase == "word" else MAX_GUESS)
+            text = clean_text(data.get("text"), MAX_GUESS)
             if not text and not auto:
-                raise GameError("제시어를 고르거나 써 주세요." if self.phase == "word" else "답을 적어 주세요.")
-            if not text and self.phase == "word":
-                self._fill(pid)
-                entry = None
-            else:
-                entry = {"kind": "text", "text": text, "skipped": not text}
-        if entry:
-            self._add(pid, entry)
+                raise GameError("답을 적어 주세요.")
+            entry = {"kind": "text", "text": text, "skipped": not text}
+        self._add(pid, entry)
         if not self.missing():
             self._advance()
 
@@ -320,6 +321,9 @@ class RelayGame:
         self._check_play(pid)
         if self.phase != "word" or self.submitted(pid):
             raise GameError("지금은 제시어를 바꿀 수 없습니다.")
+        if self.rerolls[pid] <= 0:
+            raise GameError(f"다른 제시어는 한 게임에 {REROLLS}번까지만 볼 수 있습니다.")
+        self.rerolls[pid] -= 1
         self.suggest[pid] = self._pick_words()
 
     def force(self, pid, is_host):
@@ -406,8 +410,9 @@ class RelayGame:
             v["empty"] = not e["strokes"]
         else:
             v["text"] = e["text"]
-            if e.get("auto"):
-                v["auto"] = True
+            for k in ("cat", "auto", "free"):
+                if e.get(k):
+                    v[k] = e[k]
         return v
 
     def blob(self, pid, ref):
@@ -442,6 +447,7 @@ class RelayGame:
         }
         if self.phase == "word":
             t["suggest"] = self.suggest[pid]
+            t["rerolls"] = self.rerolls[pid]
         return t
 
     def _review_view(self):

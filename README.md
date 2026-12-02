@@ -38,6 +38,7 @@ python tests/test_game.py
 | `games/traitors.py` | 궤도의 배신자 규칙 |
 | `games/cipher.py` | 숫자 암호 규칙 |
 | `games/relay.py` | 그림 릴레이 규칙 (제한 시간, 그림 공개 범위, 리뷰 순서) |
+| `games/relay_words.py` | 그림 릴레이 **제시어 목록** (카테고리별. 단어를 바꾸려면 이 파일만 고치면 됨) |
 | `public/index.html` | 페이지 뼈대 |
 | `public/app.js` | 첫 페이지(이름·게임 선택·입장 코드), 대기실, 채팅 |
 | `public/games/*.js` | 게임별 화면 |
