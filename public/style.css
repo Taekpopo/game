@@ -374,6 +374,8 @@ button.slot {
   border: 1px dashed var(--warn); background: rgba(255, 191, 71, .08);
 }
 button.slot:hover { background: rgba(255, 191, 71, .25); }
+.slot-off { width: 6px; height: 60px; border-radius: 3px; background: rgba(143, 152, 179, .12); flex: none; }
+.tile.held { box-shadow: 0 0 0 3px var(--warn); }
 
 .numpad { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; width: 100%; max-width: 460px; }
 button.numbtn { padding: 10px 0; font-weight: 800; font-size: 1.05rem; }
@@ -383,6 +385,7 @@ button.numbtn:disabled { opacity: .25; }
 @media (max-width: 560px) {
   .tile { width: 36px; height: 50px; font-size: 1.1rem; }
   button.slot { height: 50px; width: 18px; }
+  .slot-off { height: 50px; width: 4px; }
   .numpad { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .drawn { margin-left: 0; padding-left: 0; border-left: 0; }
 }

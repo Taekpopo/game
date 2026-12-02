@@ -1,13 +1,16 @@
 """숫자 암호 — 상대의 숨은 숫자 타일을 추리해 맞히는 2~4인 게임.
 
 규칙 요약
-  - 검정/흰색 0~11 타일 24개 (+ 선택: 색깔별 조커 1개씩).
-  - 2~3명은 4개, 4명은 3개씩 받는다. 타일은 항상 작은 수 → 큰 수, 같은 수면 검정이 왼쪽.
-  - 내 차례: 남은 타일 더미에서 원하는 색을 1개 뽑고, 상대의 숨은 타일 하나를 골라 숫자를 말한다.
-      맞히면 그 타일이 공개되고, 계속 추측하거나 멈출 수 있다(멈추면 뽑은 타일을 숨긴 채 내 줄에 넣음).
-      틀리면 뽑은 타일을 공개한 채 내 줄에 넣고 차례가 끝난다.
+  - 검정/흰색 0~11 타일 24개 (+ 기본: 색깔별 조커 1개씩).
+  - 시작: 돌아가면서 한 명씩 원하는 색을 골라 1개씩 뽑고, 직접 자기 줄에 놓는다.
+          2~3명은 4개, 4명은 3개가 될 때까지 반복한다. 이때 조커는 더미에 없다.
+  - 시작 타일을 다 나눈 뒤 조커를 더미에 섞는다. 그래서 조커는 게임 중에 무작위로 나온다.
+  - 타일은 항상 작은 수 → 큰 수, 같은 수면 검정이 왼쪽. 조커는 아무 자리에나 놓을 수 있다.
+    규칙에 맞지 않는 자리에는 놓을 수 없다.
+  - 내 차례: 더미에서 원하는 색을 1개 뽑고, 상대의 숨은 타일 하나를 골라 숫자를 말한다.
+      맞히면 그 타일이 공개되고, 계속 추측하거나 멈출 수 있다(멈추면 뽑은 타일을 숨긴 채 직접 내 줄에 놓음).
+      틀리면 뽑은 타일을 공개한 채 직접 내 줄에 놓고 차례가 끝난다.
       더미가 비었을 때 틀리면 내 숨은 타일 하나를 골라 공개해야 한다.
-  - 조커는 어느 자리에나 직접 놓을 수 있다. 추측할 때는 '조커'라고 말해야 맞는다.
   - 타일이 모두 공개된 사람은 탈락. 마지막까지 숨은 타일이 남은 사람이 승리.
 """
 import random
@@ -42,6 +45,24 @@ def sort_key(t):
     return (t["num"], 0 if t["color"] == "b" else 1)
 
 
+def valid_slots(hand, t):
+    """타일 t를 놓을 수 있는 자리 번호(0 ~ len(hand)) 목록.
+
+    조커는 어디든 가능. 숫자 타일은 놓은 뒤에도 숫자 타일끼리
+    '작은 수 → 큰 수, 같은 수면 검정이 왼쪽' 순서가 지켜지는 자리만 가능.
+    """
+    if t["num"] is None:
+        return list(range(len(hand) + 1))
+    key = sort_key(t)
+    out = []
+    for s in range(len(hand) + 1):
+        left = next((sort_key(x) for x in reversed(hand[:s]) if x["num"] is not None), None)
+        right = next((sort_key(x) for x in hand[s:] if x["num"] is not None), None)
+        if (left is None or left < key) and (right is None or key < right):
+            out.append(s)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 모듈 인터페이스
 # ---------------------------------------------------------------------------
@@ -51,7 +72,7 @@ def client_meta():
 
 
 def default_settings():
-    return {"jokers": False}
+    return {"jokers": True}
 
 
 def update_settings(settings, data, n):
@@ -85,6 +106,17 @@ def create(players, settings, rng=None):
 # ---------------------------------------------------------------------------
 
 class CipherGame:
+    """단계(phase)
+        setup_draw   시작 타일 뽑기 (돌아가면서 색 선택)
+        setup_place  방금 뽑은 시작 타일을 직접 놓기
+        draw         내 차례: 색을 골라 뽑기
+        guess        상대 타일 추측
+        continue     정답 후 계속할지 선택
+        place        뽑은 타일을 직접 놓기 (멈췄으면 숨긴 채, 틀렸으면 공개한 채)
+        reveal       더미가 비었을 때 틀림 → 내 타일 하나 공개
+        end          게임 끝
+    """
+
     def __init__(self, players, settings, rng=None):
         self.rng = rng or random.Random()
         self.n = len(players)
@@ -96,40 +128,29 @@ class CipherGame:
         self.jokers = bool(settings.get("jokers"))
 
         tiles = [{"color": c, "num": k, "revealed": False} for c in COLORS for k in range(MAX_NUM + 1)]
-        if self.jokers:
-            tiles += [{"color": c, "num": None, "revealed": False} for c in COLORS]
-        self.rng.shuffle(tiles)
-        for i, t in enumerate(tiles):
+        jokers = [{"color": c, "num": None, "revealed": False} for c in COLORS] if self.jokers else []
+        for i, t in enumerate(tiles + jokers):
             t["id"] = i
-        self.total_tiles = len(tiles)
-        self.pool = tiles
+        self.total_tiles = len(tiles) + len(jokers)
+        self.pool = tiles                 # 시작할 때는 조커를 빼둔다
+        self.jokers_waiting = jokers      # 시작 타일을 다 나눈 뒤 더미에 섞는다
         self.hands = {p: [] for p in self.order}
-        self.pending = {p: [] for p in self.order}   # 시작할 때 받은 조커 (자리 정하기 전)
-        for p in self.order:
-            for _ in range(hand_size(self.n)):
-                t = self.pool.pop()
-                if t["num"] is None:
-                    self.pending[p].append(t)
-                else:
-                    self._insert(p, t)
 
-        self.out = []                 # 탈락 순서대로
-        self.turn = self.rng.randrange(self.n)
-        self.drawn = None             # 이번 차례에 뽑은 타일
-        self.placing = None           # 자리를 정해야 하는 조커
-        self.streak = 0               # 이번 차례 연속 정답 수
+        self.out = []                     # 탈락 순서대로
+        self.first = self.rng.randrange(self.n)
+        self.turn = self.first
+        self.setup_left = self.n * hand_size(self.n)
+        self.drawn = None                 # 손에 들고 있는(아직 놓지 않은) 타일
+        self.streak = 0                   # 이번 차례 연속 정답 수
         self.last_guess = None
         self.history = []
         self.log = []
         self.winner = None
         self.reason = ""
-        self.phase = "setup"
+        self.phase = "setup_draw"
 
-        self._log(f"게임 시작! {self.n}명 · 1인당 타일 {hand_size(self.n)}개" + (" · 조커 사용" if self.jokers else ""))
-        if any(self.pending.values()):
-            self._log("조커를 받은 사람은 먼저 조커를 놓을 자리를 정합니다.")
-        else:
-            self._start_turn()
+        self._log(f"게임 시작! {self.n}명 · 1인당 시작 타일 {hand_size(self.n)}개" + (" · 조커 사용" if self.jokers else ""))
+        self._log(f"돌아가면서 시작 타일을 뽑습니다. {self.names[self.current]}님부터.")
 
     # ---------- helpers ----------
     @property
@@ -139,24 +160,13 @@ class CipherGame:
     def _log(self, text):
         self.log.append(text)
 
-    def _check(self, pid, phases, current=True):
+    def _check(self, pid, phases):
         if pid not in self.hands:
             raise GameError("이 게임의 참가자가 아닙니다.")
         if self.phase not in phases:
             raise GameError("지금은 할 수 없는 행동입니다.")
-        if current and pid != self.current:
+        if pid != self.current:
             raise GameError("내 차례가 아닙니다.")
-
-    def _insert(self, pid, t):
-        """숫자 타일은 정해진 자리에 자동으로 들어간다 (조커는 그대로 둔 채)."""
-        hand = self.hands[pid]
-        key = sort_key(t)
-        idx = len(hand)
-        for i, x in enumerate(hand):
-            if x["num"] is not None and sort_key(x) > key:
-                idx = i
-                break
-        hand.insert(idx, t)
 
     def hidden_count(self, pid):
         return sum(1 for t in self.hands[pid] if not t["revealed"])
@@ -186,8 +196,7 @@ class CipherGame:
         self._log(f"— {self.names[self.current]}님 차례" + ("" if self.pool else " (남은 타일 없음)"))
 
     def _end_turn(self):
-        pid = self.current
-        self._check_out(pid)
+        self._check_out(self.current)
         if self._check_winner():
             return
         while True:
@@ -196,59 +205,61 @@ class CipherGame:
                 break
         self._start_turn()
 
-    def _put_drawn(self, revealed):
-        """뽑은 타일을 내 줄에 넣는다. 조커면 자리를 고르는 단계로."""
-        t = self.drawn
-        self.drawn = None
-        if t is None:
-            self._end_turn()
-            return
-        t["revealed"] = revealed
-        if t["num"] is None:
-            self.placing = t
-            self.phase = "place"
+    def _finish_setup(self):
+        if self.jokers_waiting:
+            self.pool.extend(self.jokers_waiting)
+            self.jokers_waiting = []
+            self.rng.shuffle(self.pool)
+            self._log("시작 타일을 모두 나눴습니다. 조커 2개를 더미에 섞었습니다.")
         else:
-            self._insert(self.current, t)
-            self._end_turn()
+            self._log("시작 타일을 모두 나눴습니다.")
+        self.turn = self.first
+        self._start_turn()
 
     # ---------- actions ----------
-    def place(self, pid, slot):
-        """조커를 놓을 자리(0 ~ 타일 수)를 정한다."""
-        if self.phase == "setup":
-            self._check(pid, ("setup",), current=False)
-            if not self.pending[pid]:
-                raise GameError("놓을 조커가 없습니다.")
-            t = self.pending[pid][0]
-        else:
-            self._check(pid, ("place",))
-            t = self.placing
-        hand = self.hands[pid]
-        try:
-            slot = int(slot)
-        except (TypeError, ValueError):
-            raise GameError("자리를 골라 주세요.")
-        if not 0 <= slot <= len(hand):
-            raise GameError("놓을 수 없는 자리입니다.")
-        hand.insert(slot, t)
-        if self.phase == "setup":
-            self.pending[pid].pop(0)
-            if not any(self.pending.values()):
-                self._log("모두 조커 자리를 정했습니다.")
-                self._start_turn()
-        else:
-            self.placing = None
-            self._end_turn()
-
     def draw(self, pid, color):
-        self._check(pid, ("draw",))
+        self._check(pid, ("setup_draw", "draw"))
         options = [t for t in self.pool if t["color"] == color]
         if not options:
             raise GameError(f"남은 {COLOR_NAME.get(color, '?')} 타일이 없습니다.")
         t = self.rng.choice(options)
         self.pool.remove(t)
+        t["revealed"] = False
         self.drawn = t
-        self.phase = "guess"
-        self._log(f"{self.names[pid]}님이 {COLOR_NAME[color]} 타일을 뽑았습니다.")
+        if self.phase == "setup_draw":
+            self.phase = "setup_place"
+            have = len(self.hands[pid]) + 1
+            self._log(f"{self.names[pid]}님이 시작 타일로 {COLOR_NAME[color]}을(를) 뽑았습니다. ({have}/{hand_size(self.n)})")
+        else:
+            self.phase = "guess"
+            self._log(f"{self.names[pid]}님이 {COLOR_NAME[color]} 타일을 뽑았습니다.")
+
+    def place(self, pid, slot):
+        """손에 든 타일을 내 줄의 slot 자리(0 ~ 타일 수)에 놓는다."""
+        self._check(pid, ("setup_place", "place"))
+        t = self.drawn
+        hand = self.hands[pid]
+        try:
+            slot = int(slot)
+        except (TypeError, ValueError):
+            raise GameError("놓을 자리를 골라 주세요.")
+        if slot not in valid_slots(hand, t):
+            raise GameError("그 자리에는 놓을 수 없습니다. 작은 수 → 큰 수 순서(같은 수면 검정이 왼쪽)를 지켜 주세요.")
+        hand.insert(slot, t)
+        self.drawn = None
+        if self.phase == "setup_place":
+            self.setup_left -= 1
+            if self.setup_left == 0:
+                self._finish_setup()
+            else:
+                self.turn = (self.turn + 1) % self.n
+                self.phase = "setup_draw"
+        else:
+            if t["revealed"]:
+                self._log(f"{self.names[pid]}님이 공개된 타일({COLOR_NAME[t['color']]} {label(t)})을 {slot + 1}번째 자리에 놓았습니다.")
+            else:
+                self._log(f"{self.names[pid]}님이 뽑은 타일을 {slot + 1}번째 자리에 숨겨 놓았습니다.")
+            self._end_turn()
 
     def guess(self, pid, target, idx, value):
         self._check(pid, ("guess",))
@@ -293,8 +304,9 @@ class CipherGame:
         else:
             self._log(f"❌ {self.names[pid]}: {where}은(는) {said}? → 틀림")
             if self.drawn:
-                self._log(f"{self.names[pid]}님이 뽑은 타일({COLOR_NAME[self.drawn['color']]} {label(self.drawn)})이 공개됩니다.")
-                self._put_drawn(revealed=True)
+                self.drawn["revealed"] = True
+                self._log(f"{self.names[pid]}님이 뽑은 타일({COLOR_NAME[self.drawn['color']]} {label(self.drawn)})이 공개됩니다. 직접 자리에 놓습니다.")
+                self.phase = "place"
             else:
                 self.phase = "reveal"
 
@@ -302,9 +314,12 @@ class CipherGame:
         self._check(pid, ("continue",))
         if again:
             self.phase = "guess"
+            return
+        self._log(f"{self.names[pid]}님이 추측을 멈췄습니다.")
+        if self.drawn:
+            self.phase = "place"      # 뽑은 타일을 숨긴 채 직접 놓기
         else:
-            self._log(f"{self.names[pid]}님이 추측을 멈췄습니다.")
-            self._put_drawn(revealed=False)
+            self._end_turn()
 
     def reveal_own(self, pid, idx):
         self._check(pid, ("reveal",))
@@ -341,9 +356,8 @@ class CipherGame:
         return v
 
     def view_for(self, pid):
-        def tv(t, owner):
-            return self._tile_view(t, owner, pid)
         cur = self.current
+        placing = self.phase in ("setup_place", "place")
         return {
             "phase": self.phase,
             "n": self.n,
@@ -351,14 +365,15 @@ class CipherGame:
             "names": self.names,
             "turn": cur,
             "jokers": self.jokers,
+            "jokers_waiting": len(self.jokers_waiting),
             "max_num": MAX_NUM,
-            "hands": {p: [tv(t, p) for t in self.hands[p]] for p in self.order},
+            "hand_size": hand_size(self.n),
+            "hands": {p: [self._tile_view(t, p, pid) for t in self.hands[p]] for p in self.order},
             "out": self.out,
             "pool": {c: sum(1 for t in self.pool if t["color"] == c) for c in COLORS},
-            "drawn": tv(self.drawn, cur) if self.drawn else None,
-            "placing": tv(self.placing, cur) if self.placing else None,
-            "pending": {p: len(v) for p, v in self.pending.items() if v},
-            "my_pending": [tv(t, pid) for t in self.pending.get(pid, [])],
+            "drawn": self._tile_view(self.drawn, cur, pid) if self.drawn else None,
+            # 놓을 수 있는 자리는 타일 숫자를 아는 본인에게만 알려준다
+            "slots": valid_slots(self.hands[cur], self.drawn) if placing and pid == cur and self.drawn else None,
             "streak": self.streak,
             "last_guess": self.last_guess,
             "log": self.log[-80:],

@@ -215,12 +215,9 @@ def test_traitors_rules():
 # ===========================================================================
 
 def cipher_check_invariants(g):
-    tiles = [t for h in g.hands.values() for t in h] + list(g.pool)
-    tiles += [t for v in g.pending.values() for t in v]
+    tiles = [t for h in g.hands.values() for t in h] + list(g.pool) + list(g.jokers_waiting)
     if g.drawn:
         tiles.append(g.drawn)
-    if g.placing:
-        tiles.append(g.placing)
     ids = [t["id"] for t in tiles]
     assert len(ids) == len(set(ids)) == g.total_tiles, "타일 개수가 맞지 않음"
     for p, hand in g.hands.items():
@@ -237,29 +234,67 @@ def cipher_check_invariants(g):
                         assert "num" not in shown, "남의 숨은 숫자가 보임"
                     else:
                         assert "num" in shown
-            if g.drawn and viewer != g.current:
+            if g.drawn and viewer != g.current and not g.drawn["revealed"]:
                 assert "num" not in v["drawn"], "남이 뽑은 타일 숫자가 보임"
+            if viewer != g.current:
+                assert v["slots"] is None, "남에게 놓을 자리 정보가 보임"
+
+
+def check_place(g, rng):
+    """놓을 수 있는 자리 = 놓은 뒤 숫자 순서가 지켜지는 자리 (모든 자리를 직접 시험)."""
+    cur = g.current
+    hand = g.hands[cur]
+    ok = cipher.valid_slots(hand, g.drawn)
+    assert ok, "놓을 자리가 없음"
+    for s in range(len(hand) + 1):
+        trial = hand[:s] + [g.drawn] + hand[s:]
+        keys = [cipher.sort_key(t) for t in trial if t["num"] is not None]
+        assert (keys == sorted(keys)) == (s in ok), (s, keys, ok)
+    bad = [s for s in range(len(hand) + 2) if s not in ok]
+    expect_error(lambda: g.act(cur, "place", {"slot": rng.choice(bad)}), "잘못된 자리에 놓기 허용")
+    return rng.choice(ok)
+
+
+JOKER_DRAWS = [0]
 
 
 def play_cipher(n, jokers, rng):
     g = cipher.create(players(n), {"jokers": jokers}, rng=random.Random(rng.random()))
-    assert sum(len(h) + len(g.pending[p]) for p, h in g.hands.items()) == n * cipher.hand_size(n)
+    assert g.phase == "setup_draw" and all(not h for h in g.hands.values())
+    hs = cipher.hand_size(n)
+    setup_order = []
     steps = 0
     while g.phase != "end":
         steps += 1
         assert steps < 3000, "게임이 끝나지 않음"
         cipher_check_invariants(g)
         cur = g.current
-        if g.phase == "setup":
-            p = next(p for p in g.order if g.pending[p])
-            expect_error(lambda: g.act(p, "place", {"slot": 99}), "잘못된 자리 허용")
-            g.act(p, "place", {"slot": rng.randint(0, len(g.hands[p]))})
+        if g.phase == "setup_draw":
+            assert not any(t["num"] is None for t in g.pool), "시작 더미에 조커가 있음"
+            other = next(p for p in g.order if p != cur)
+            expect_error(lambda: g.act(other, "draw", {"color": "b"}), "남의 차례에 뽑음")
+            setup_order.append(cur)
+            colors = [c for c in "bw" if any(t["color"] == c for t in g.pool)]
+            g.act(cur, "draw", {"color": rng.choice(colors)})
+            assert g.phase == "setup_place"
+        elif g.phase in ("setup_place", "place"):
+            was_setup = g.phase == "setup_place"
+            g.act(cur, "place", {"slot": check_place(g, rng)})
+            if was_setup and g.phase not in ("setup_draw", "setup_place"):
+                # 시작 타일 배분 끝
+                assert all(len(h) == hs for h in g.hands.values())
+                assert not any(t["num"] is None for h in g.hands.values() for t in h), "시작 타일에 조커"
+                assert sum(1 for t in g.pool if t["num"] is None) == (2 if jokers else 0)
+                # 돌아가면서 한 장씩
+                assert setup_order == [g.order[(g.first + i) % n] for i in range(n * hs)], setup_order
         elif g.phase == "draw":
             other = next(p for p in g.order if p != cur)
             expect_error(lambda: g.act(other, "draw", {"color": "b"}), "남의 차례에 뽑음")
             colors = [c for c in "bw" if any(t["color"] == c for t in g.pool)]
             g.act(cur, "draw", {"color": rng.choice(colors)})
             assert g.phase == "guess"
+            if g.drawn["num"] is None:
+                JOKER_DRAWS[0] += 1
         elif g.phase == "guess":
             targets = [(p, i) for p in g.order if p != cur and p not in g.out
                        for i, t in enumerate(g.hands[p]) if not t["revealed"]]
@@ -279,7 +314,7 @@ def play_cipher(n, jokers, rng):
                 assert not t["revealed"]
                 if had_drawn:
                     assert had_drawn["revealed"], "틀렸는데 뽑은 타일이 공개되지 않음"
-                    assert g.phase in ("place", "draw", "guess", "end")
+                    assert g.phase == "place" and g.drawn is had_drawn, "틀린 뒤 직접 놓는 단계가 아님"
                 else:
                     assert g.phase == "reveal"
         elif g.phase == "continue":
@@ -288,11 +323,10 @@ def play_cipher(n, jokers, rng):
             g.act(cur, "decide", {"again": again})
             if not again and drawn:
                 assert not drawn["revealed"]
+                assert g.phase == "place", "멈춘 뒤 직접 놓는 단계가 아님"
         elif g.phase == "reveal":
             hidden = [i for i, t in enumerate(g.hands[cur]) if not t["revealed"]]
             g.act(cur, "reveal", {"idx": rng.choice(hidden)})
-        elif g.phase == "place":
-            g.act(cur, "place", {"slot": rng.randint(0, len(g.hands[cur]))})
         else:
             raise AssertionError(g.phase)
     cipher_check_invariants(g)
@@ -310,29 +344,59 @@ def test_cipher_all_setups():
             for _ in range(CIPHER_GAMES):
                 play_cipher(n, jokers, rng)
         print(f"  [숫자 암호] {n}명: 조커 on/off × {CIPHER_GAMES}판 통과")
+    assert JOKER_DRAWS[0] > 0, "게임 중에 조커가 한 번도 안 나옴"
+    print(f"  [숫자 암호] 게임 중 더미에서 조커가 나온 횟수: {JOKER_DRAWS[0]}회")
+
+
+def finish_setup(g, colors="bw"):
+    i = 0
+    while g.phase.startswith("setup"):
+        cur = g.current
+        if g.phase == "setup_draw":
+            c = colors[i % len(colors)]
+            if not any(t["color"] == c for t in g.pool):
+                c = "w" if c == "b" else "b"
+            g.act(cur, "draw", {"color": c})
+            i += 1
+        else:
+            g.act(cur, "place", {"slot": cipher.valid_slots(g.hands[cur], g.drawn)[0]})
 
 
 def test_cipher_rules():
     expect_error(lambda: cipher.create(players(1), {"jokers": False}), "1명 허용")
     expect_error(lambda: cipher.create(players(5), {"jokers": False}), "5명 허용")
-    g = cipher.create(players(3), {"jokers": False}, rng=random.Random(3))
-    assert g.phase == "draw" and all(len(h) == 4 for h in g.hands.values())
-    g4 = cipher.create(players(4), {"jokers": False}, rng=random.Random(3))
-    assert all(len(h) == 3 for h in g4.hands.values())
+    assert cipher.default_settings()["jokers"] is True
+
+    g = cipher.create(players(3), {"jokers": True}, rng=random.Random(3))
+    assert g.phase == "setup_draw" and all(not h for h in g.hands.values())
     cur = g.current
     g.act(cur, "draw", {"color": "w"})
-    assert g.drawn["color"] == "w"
-    other = next(p for p in g.order if p != cur)
-    expect_error(lambda: g.act(cur, "guess", {"target": other, "idx": 0, "value": "J"}), "조커 없는 게임에서 조커 추측 허용")
-    expect_error(lambda: g.act(cur, "guess", {"target": cur, "idx": 0, "value": 1}), "자기 타일 추측 허용")
-    # 같은 숫자면 검정이 왼쪽
-    h = [{"color": "w", "num": 5, "revealed": False, "id": 100}, {"color": "b", "num": 5, "revealed": False, "id": 101}]
-    g.hands["x"] = []
-    for t in h:
-        g._insert("x", t)
-    assert [t["color"] for t in g.hands["x"]] == ["b", "w"]
-    del g.hands["x"]
-    print("  [숫자 암호] 인원 제한 · 시작 타일 수 · 잘못된 추측 거부 · 같은 숫자 정렬 확인")
+    assert g.drawn["color"] == "w" and g.phase == "setup_place"
+    expect_error(lambda: g.act(cur, "draw", {"color": "w"}), "놓기 전에 또 뽑음")
+    g.act(cur, "place", {"slot": 0})
+    assert g.current != cur, "시작 타일을 놓은 뒤 다음 사람으로 넘어가지 않음"
+    finish_setup(g, colors="b")   # 검정만 고르면 검정이 바닥난 뒤엔 흰색만 가능
+    assert all(len(h) == 4 for h in g.hands.values())
+    assert sum(1 for t in g.pool if t["num"] is None) == 2
+
+    g4 = cipher.create(players(4), {"jokers": False}, rng=random.Random(3))
+    finish_setup(g4)
+    assert all(len(h) == 3 for h in g4.hands.values())
+    cur = g4.current
+    g4.act(cur, "draw", {"color": "w"})
+    other = next(p for p in g4.order if p != cur)
+    expect_error(lambda: g4.act(cur, "guess", {"target": other, "idx": 0, "value": "J"}), "조커 없는 게임에서 조커 추측 허용")
+    expect_error(lambda: g4.act(cur, "guess", {"target": cur, "idx": 0, "value": 1}), "자기 타일 추측 허용")
+
+    # 놓을 수 있는 자리
+    T = lambda c, n: {"color": c, "num": n, "revealed": False}
+    J = lambda c: {"color": c, "num": None, "revealed": False}
+    assert cipher.valid_slots([T("b", 5)], T("w", 5)) == [1]            # 같은 수면 검정이 왼쪽
+    assert cipher.valid_slots([T("w", 5)], T("b", 5)) == [0]
+    assert cipher.valid_slots([T("b", 2), T("w", 9)], T("b", 4)) == [1]
+    assert cipher.valid_slots([T("b", 2), J("w"), T("w", 9)], T("b", 4)) == [1, 2]   # 조커 양옆 모두 가능
+    assert cipher.valid_slots([T("b", 2), T("w", 9)], J("b")) == [0, 1, 2]           # 조커는 어디든
+    print("  [숫자 암호] 인원 제한 · 돌아가며 시작 타일 뽑기 · 조커는 시작 뒤 섞기 · 놓을 자리 규칙 확인")
 
 
 # ===========================================================================
@@ -364,11 +428,11 @@ def run_server_game(code, room, rng):
                 server.api_action({"room": code, "pid": h, "type": "assassinate", "target": next(p for p in g.order if p != h)})
         else:
             cur = g.current
-            if g.phase == "setup":
-                p = next(p for p in g.order if g.pending[p])
-                server.api_action({"room": code, "pid": p, "type": "place", "slot": 0})
-            elif g.phase == "draw":
-                c = next(c for c in "bw" if any(t["color"] == c for t in g.pool))
+            if g.phase in ("setup_place", "place"):
+                slot = cipher.valid_slots(g.hands[cur], g.drawn)[-1]
+                server.api_action({"room": code, "pid": cur, "type": "place", "slot": slot})
+            elif g.phase in ("setup_draw", "draw"):
+                c = rng.choice([c for c in "bw" if any(t["color"] == c for t in g.pool)])
                 server.api_action({"room": code, "pid": cur, "type": "draw", "color": c})
             elif g.phase == "guess":
                 p, i = next((p, i) for p in g.order if p != cur and p not in g.out
@@ -385,8 +449,6 @@ def run_server_game(code, room, rng):
             elif g.phase == "reveal":
                 i = next(i for i, t in enumerate(g.hands[cur]) if not t["revealed"])
                 server.api_action({"room": code, "pid": cur, "type": "reveal", "idx": i})
-            elif g.phase == "place":
-                server.api_action({"room": code, "pid": cur, "type": "place", "slot": 0})
 
 
 def test_server_flow():

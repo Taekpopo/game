@@ -42,13 +42,11 @@ def play_traitors(act, pid, g):
 
 def play_cipher(act, pid, g):
     ph = g["phase"]
-    if ph == "setup":
-        if g["my_pending"]:
-            act(type="place", slot=random.randint(0, len(g["hands"][pid])))
-        return
     if g["turn"] != pid:
         return
-    if ph == "draw":
+    if ph in ("setup_place", "place"):
+        act(type="place", slot=random.choice(g["slots"]))
+    elif ph in ("setup_draw", "draw"):
         colors = [c for c in "bw" if g["pool"][c]]
         act(type="draw", color=random.choice(colors))
     elif ph == "guess":
@@ -62,8 +60,6 @@ def play_cipher(act, pid, g):
         act(type="decide", again=random.random() < 0.4)
     elif ph == "reveal":
         act(type="reveal", idx=random.choice([i for i, t in enumerate(g["hands"][pid]) if not t["revealed"]]))
-    elif ph == "place":
-        act(type="place", slot=random.randint(0, len(g["hands"][pid])))
 
 
 PLAYERS = {"traitors": play_traitors, "cipher": play_cipher}
