@@ -3,7 +3,7 @@
 사용법:  python tools/bots.py 방코드 봇수 [--url http://127.0.0.1:8000] [--minutes 20]
 예)      python tools/bots.py ABCD 6
 지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher), 그림 릴레이(relay), 딱 다섯(bell), 비밀 금고(vault),
-          빈틈없이(puzzle), 유령 탈출(ghost), 짝꿍 그림(spot)
+          빈틈없이(puzzle), 유령 탈출(ghost), 짝꿍 그림(spot), 주사위 카지노(casino)
 """
 import argparse
 import json
@@ -194,8 +194,23 @@ def play_spot(act, pid, g):
         act(type="claim", seq=g["seq"], sym=next(s for s in mine if s in mid), rt=random.randint(1200, 4500))
 
 
+def play_casino(act, pid, g):
+    """굴리고, 대체로 가장 많이 나온 눈을 놓는다 (가끔은 아무거나)."""
+    if g["phase"] != "play" or g["turn"] != pid or random.random() < 0.3:
+        return
+    if g["rolled"] is None:
+        act(type="roll")
+        return
+    counts = {}
+    for d in g["rolled"]:
+        counts[d["v"]] = counts.get(d["v"], 0) + (0 if d["w"] else 1)
+    v = random.choice(list(counts)) if random.random() < 0.3 else max(counts, key=lambda x: (counts[x], x))
+    act(type="place", v=v)
+
+
 PLAYERS = {"traitors": play_traitors, "cipher": play_cipher, "relay": play_relay, "bell": play_bell,
-           "vault": play_vault, "puzzle": play_puzzle, "ghost": play_ghost, "spot": play_spot}
+           "vault": play_vault, "puzzle": play_puzzle, "ghost": play_ghost, "spot": play_spot,
+           "casino": play_casino}
 
 
 def main():

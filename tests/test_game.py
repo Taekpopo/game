@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import server  # noqa: E402
 from games import GAMES, GameError  # noqa: E402
-from games import bell, cipher, ghost, puzzle, relay, spot, vault  # noqa: E402
+from games import bell, casino, cipher, ghost, puzzle, relay, spot, vault  # noqa: E402
 from games.traitors import (EVIL, GOOD, MISSION_SIZES, OPTIONAL_ROLES, ROLE_INFO,  # noqa: E402
                             TEAM_COUNTS, Game, fails_needed, validate_setup)
 
@@ -2085,6 +2085,214 @@ def test_spot_rules():
 
 
 # ===========================================================================
+# 주사위 카지노
+# ===========================================================================
+
+CASINO_GAMES = 30
+
+
+def casino_game(n=3, rounds=4, neutral=False, turn_time=0, seed=1):
+    clock = FakeClock()
+    g = casino.create(players(n), {"rounds": rounds, "neutral": neutral, "turn_time": turn_time},
+                      rng=random.Random(seed), clock=clock)
+    return g, clock
+
+
+def casino_check(g):
+    if g.phase == "play":
+        for p in g.order:
+            on_board = sum(c.get(p, 0) for c in g.placed)
+            assert on_board + g.left[p] == casino.DICE, "주사위가 사라지거나 늘어남"
+        white = sum(c.get(casino.NEUTRAL, 0) for c in g.placed) + sum(g.wleft.values())
+        assert white == (casino.neutral_each(g.n) * g.n if g.neutral else 0)
+        assert g.has_dice(g.turn)
+    for bills in g.bills:
+        assert sum(bills) >= casino.MIN_PER_CASINO and bills == sorted(bills, reverse=True)
+        assert sum(bills) - bills[0] < casino.MIN_PER_CASINO, "지폐를 너무 많이 깜"   # 마지막 한 장 전엔 5만 미만
+    assert sum(g.total(p) for p in g.order) == sum(
+        b["bill"] for h in g.history for c in h["casinos"] for b in c["got"] if b["owner"] != casino.NEUTRAL)
+    for viewer in g.order + ["zz"]:
+        v = g.view_for(viewer)
+        assert v["me"] == (viewer if viewer in g.order else None)
+        assert v["money"] == {p: g.total(p) for p in g.order}
+
+
+def play_casino_game(n, neutral, rounds, rng):
+    g, clock = casino_game(n, rounds, neutral, seed=rng.random())
+    starts = []
+    while g.phase != "end":
+        casino_check(g)
+        if g.phase == "payout":
+            if rng.random() < 0.5:
+                clock.t = g.next_at
+                g.tick()
+            else:
+                g.act(g.order[0], "skip", {"is_host": True})
+            continue
+        if not starts or starts[-1][0] != g.round:
+            starts.append((g.round, g.turn))
+        p = g.turn
+        other = next(q for q in g.order if q != p)
+        expect_error(lambda: g.act(other, "roll", {}), "남의 차례에 굴림")
+        expect_error(lambda: g.act(p, "place", {"v": 1}), "굴리기 전에 놓음")
+        g.act(p, "roll", {})
+        assert len(g.rolled) == g.left[p] + g.wleft[p]
+        expect_error(lambda: g.act(p, "roll", {}), "두 번 굴림")
+        faces = {d["v"] for d in g.rolled}
+        missing = [v for v in range(1, 7) if v not in faces]
+        if missing:
+            expect_error(lambda: g.act(p, "place", {"v": missing[0]}), "안 나온 눈")
+        v = rng.choice(sorted(faces))
+        own = sum(1 for d in g.rolled if d["v"] == v and not d["w"])
+        before = g.placed[v - 1].get(p, 0)
+        rnd = g.round
+        g.act(p, "place", {"v": v})
+        if g.round == rnd and g.phase == "play":
+            assert g.placed[v - 1].get(p, 0) == before + own
+    casino_check(g)
+    assert len(g.history) == rounds
+    # 라운드마다 시작하는 사람이 한 칸씩 돈다
+    firsts = [t for _, t in starts]
+    assert all(firsts[i] == g.order[(g.first + i) % n] for i in range(len(firsts)))
+    totals = sorted((g.total(p) for p in g.order), reverse=True)
+    assert [r["money"] for r in g.ranking] == totals
+    assert all(r["pid"] in g.winners for r in g.ranking if r["place"] == 1)
+    return g
+
+
+def test_casino_all_setups():
+    rng = random.Random(99)
+    count = 0
+    for n in range(2, 7):
+        for neutral in (False, True):
+            for rounds in casino.ROUND_OPTIONS:
+                for _ in range(CASINO_GAMES // 3):
+                    play_casino_game(n, neutral, rounds, rng)
+                    count += 1
+    print(f"  [주사위 카지노] 2~6명 × 흰 주사위 on/off × 2~4라운드, {count}게임 끝까지 진행 — 주사위 수 보존 · 정산 · 순위 확인")
+
+
+def test_casino_rules():
+    pay = casino.payout
+    # ---- 정산: 많은 순서대로 큰 지폐 · 동점은 모두 꽝 · 흰 주사위도 순위에 끼어듦
+    assert pay([9, 3], {"a": 3, "b": 1}) == ([("a", 3, 9), ("b", 1, 3)], [])
+    assert pay([9, 3], {"a": 3, "b": 3, "c": 2}) == ([("c", 2, 9)], ["a", "b"])
+    assert pay([9, 3], {"a": 2, "b": 2, "c": 2}) == ([], ["a", "b", "c"])
+    assert pay([6, 4, 2], {"a": 4, "neutral": 2, "b": 1}) == ([("a", 4, 6), ("neutral", 2, 4), ("b", 1, 2)], [])
+    assert pay([5], {"a": 3, "b": 2, "c": 1}) == ([("a", 3, 5)], [])            # 지폐가 모자라면 거기까지
+    assert pay([5], {"a": 0}) == ([], []) and pay([5], {}) == ([], [])
+    # ---- 지폐 깔기: 카지노마다 5만 이상, 필요한 만큼만, 지폐 종류 수 안에서
+    for seed in range(300):
+        bills = casino.deal_bills(random.Random(seed))
+        assert len(bills) == casino.CASINOS
+        used = {}
+        for b in bills:
+            assert sum(b) >= 5 and sum(b) - b[0] < 5 and b == sorted(b, reverse=True)
+            for x in b:
+                used[x] = used.get(x, 0) + 1
+        assert all(used[x] <= casino.BILLS[x] for x in used)
+    # ---- 설정
+    s = casino.default_settings()
+    assert s == {"rounds": 4, "neutral": False, "turn_time": 0}
+    casino.update_settings(s, {"rounds": "3", "neutral": 1, "turn_time": 20}, 3)
+    assert s == {"rounds": 3, "neutral": True, "turn_time": 20}
+    for bad in ({"rounds": 5}, {"turn_time": 15}, {"rounds": "x"}):
+        expect_error(lambda: casino.update_settings(s, bad, 3), f"잘못된 설정 허용 {bad}")
+    assert casino.lobby_view(s, 2)["neutral_each"] == 4 and casino.lobby_view(s, 4)["neutral_each"] == 2
+    assert casino.lobby_view(s, 1)["errors"] and casino.lobby_view(s, 7)["errors"] and not casino.lobby_view(s, 6)["errors"]
+    expect_error(lambda: casino.create(players(1), casino.default_settings()), "1명 시작")
+    expect_error(lambda: casino.create(players(7), casino.default_settings()), "7명 시작")
+    expect_error(lambda: casino.create(players(3), {"rounds": 9}), "없는 라운드 수")
+
+    # ---- 진행: 굴리기 → 놓기 · 차례 · 잘못된 요청
+    g, clock = casino_game(3, rounds=2, neutral=True, turn_time=20, seed=7)
+    a, b, c = g.order[g.first:] + g.order[:g.first]           # 시작하는 사람부터
+    assert g.turn == a and g.phase == "play" and g.round == 1
+    assert g.left == {p: 8 for p in g.order} and g.wleft == {p: 2 for p in g.order}
+    expect_error(lambda: g.act("zz", "roll", {}), "참가자 아님")
+    expect_error(lambda: g.act(b, "roll", {}), "남의 차례")
+    expect_error(lambda: g.act(a, "place", {"v": 3}), "굴리기 전 놓기")
+    expect_error(lambda: g.act(a, "dance", {}), "없는 행동")
+    g.act(a, "roll", {})
+    assert len(g.rolled) == 10 and sum(1 for d in g.rolled if d["w"]) == 2
+    assert g.view_for(b)["rolled"] == g.rolled                 # 굴린 결과는 모두에게 보임
+    for bad in (0, 7, "x", None):
+        expect_error(lambda: g.act(a, "place", {"v": bad}), f"잘못된 눈 {bad}")
+    g.rolled = [{"v": 3, "w": False}] * 2 + [{"v": 3, "w": True}] + [{"v": 5, "w": False}] * 6 + [{"v": 1, "w": True}]
+    g.act(a, "place", {"v": 3})
+    assert g.placed[2] == {a: 2, "neutral": 1} and g.left[a] == 6 and g.wleft[a] == 1 and g.turn == b
+    assert g.last == {"pid": a, "roll": g.last["roll"], "v": 3, "own": 2, "white": 1}
+    # 흰 주사위만 나온 눈도 고를 수 있음
+    g.act(b, "roll", {})
+    g.rolled = [{"v": 2, "w": False}] * 8 + [{"v": 6, "w": True}] * 2
+    g.act(b, "place", {"v": 6})
+    assert g.placed[5] == {"neutral": 2} and g.left[b] == 8 and g.wleft[b] == 0
+    # ---- 시간 초과: 자동으로 굴리고 내 주사위가 가장 많이 나온 눈을 놓음
+    assert g.turn == c and g.view_for(c)["turn_left"] == 20
+    clock.t += 20
+    g.tick()
+    assert g.turn == a and g.left[c] < 8 and "시간 초과" in g.log[-2]
+    auto = g.last
+    counts = {}
+    for d in auto["roll"]:
+        if not d["w"]:
+            counts[d["v"]] = counts.get(d["v"], 0) + 1
+    assert auto["v"] == max(counts, key=lambda x: (counts[x], x))
+    casino_check(g)
+    # ---- 주사위가 없는 사람은 건너뜀 → 모두 다 놓으면 정산
+    g.left = {a: 1, b: 0, c: 0}
+    g.wleft = {a: 0, b: 0, c: 0}
+    g.placed = [{a: 3, b: 3}, {c: 2, a: 1}, {}, {}, {}, {}]
+    g.bills = [[9, 3], [7], [5], [5], [5], [5]]
+    g.act(a, "roll", {})
+    g.rolled = [{"v": 4, "w": False}]
+    g.act(a, "place", {"v": 4})
+    assert g.phase == "payout" and g.turn is None and g.round == 1
+    r = g.history[-1]
+    assert r["casinos"][0]["got"] == [] and r["casinos"][0]["tied"] == sorted([a, b])
+    assert r["casinos"][1]["got"] == [{"owner": c, "dice": 2, "bill": 7}]
+    assert r["casinos"][3]["got"] == [{"owner": a, "dice": 1, "bill": 5}]
+    assert r["gain"] == {a: 5, b: 0, c: 7} and g.money[c] == [7]
+    v = g.view_for(b)
+    assert v["phase"] == "payout" and v["result"] == r and v["next_in"] == casino.RESULT_SECS
+    expect_error(lambda: g.act(a, "roll", {}), "정산 중 굴림")
+    expect_error(lambda: g.act(b, "skip", {"is_host": False}), "방장 아닌데 건너뜀")
+    clock.t = g.next_at
+    g.tick()
+    assert g.phase == "play" and g.round == 2 and g.turn == b      # 다음 라운드는 다음 사람부터
+    assert g.left == {p: 8 for p in g.order} and all(not x for x in g.placed)
+    # ---- 마지막 라운드가 끝나면 바로 결과. 돈이 같으면 지폐가 많은 사람
+    g.left = {a: 0, b: 1, c: 0}
+    g.wleft = {p: 0 for p in g.order}
+    g.money = {a: [5, 5], b: [9], c: [7]}
+    g.placed = [{}, {}, {}, {}, {}, {}]
+    g.bills = [[4, 1]] + [[5]] * 5
+    g.act(b, "roll", {})
+    g.rolled = [{"v": 1, "w": False}]
+    g.act(b, "place", {"v": 1})
+    assert g.phase == "end" and g.money[b] == [9, 4]
+    assert [(x["pid"], x["money"], x["place"]) for x in g.ranking] == [(b, 13, 1), (a, 10, 2), (c, 7, 3)]
+    assert g.winners == [b] and "13만" in g.reason
+    expect_error(lambda: g.act(a, "skip", {"is_host": True}), "끝난 뒤 건너뜀")
+    # 완전히 같으면 공동 1등
+    g, clock = casino_game(2, rounds=2, seed=8)
+    a, b = g.order
+    g.money = {a: [5, 4], b: [6, 3]}
+    g._end()
+    assert sorted(g.winners) == sorted([a, b]) and [x["place"] for x in g.ranking] == [1, 1]
+    # 방장은 정산 화면을 건너뛸 수 있음
+    g, clock = casino_game(2, rounds=2, seed=9)
+    while g.phase == "play":
+        g.act(g.turn, "roll", {})
+        g.act(g.turn, "place", {"v": g.rolled[0]["v"]})
+    assert g.phase == "payout"
+    g.act(g.order[0], "skip", {"is_host": True})
+    assert g.phase == "play" and g.round == 2
+    print("  [주사위 카지노] 정산(동점 꽝·흰 주사위·지폐 부족) · 지폐 깔기 · 설정 · 굴리기/놓기 · 흰 주사위만 놓기 · "
+          "시간 초과 자동 진행 · 건너뛰기 · 라운드 정산 · 다음 라운드 순서 · 최종 순위 · 공동 1등 확인")
+
+
+# ===========================================================================
 # 서버
 # ===========================================================================
 
@@ -2412,8 +2620,42 @@ def test_server_flow():
     assert st["last"]["by"] == guest8 and st["piles"][guest8]["count"] == 8 and st["hidden"]
     server.api_action({"room": code8, "pid": host8, "type": "abort"})
     assert room8.game is None
+
+    # --- 주사위 카지노 방 ---
+    res = server.api_create({"name": "주사위왕", "game": "casino"})
+    code9, host9 = res["room"], res["pid"]
+    room9 = server.ROOMS[code9]
+    assert server.api_state(code9, host9)["lobby"]["errors"]                    # 혼자서는 시작 못 함
+    guest9 = server.api_join({"room": code9, "name": "행운아"})["pid"]
+    assert server.api_state(code9, host9)["lobby"] == {"rounds": 4, "neutral": False, "turn_time": 0,
+                                                       "neutral_each": 4, "errors": []}
+    server.api_action({"room": code9, "pid": host9, "type": "settings", "rounds": 2, "neutral": True})
+    assert room9.settings == {"rounds": 2, "neutral": True, "turn_time": 0}
+    expect_error(lambda: server.api_action({"room": code9, "pid": guest9, "type": "settings", "rounds": 3}), "방장 아닌데 설정")
+    server.api_action({"room": code9, "pid": host9, "type": "start"})
+    g9 = room9.game
+    st = server.api_state(code9, guest9)["game"]
+    assert st["phase"] == "play" and st["round"] == 1 and st["wleft"] == {host9: 4, guest9: 4}
+    p9 = st["turn"]
+    server.api_action({"room": code9, "pid": p9, "type": "roll"})
+    st = server.api_state(code9, host9)["game"]
+    assert len(st["rolled"]) == 12
+    v9 = st["rolled"][0]["v"]
+    server.api_action({"room": code9, "pid": p9, "type": "place", "v": v9})
+    st = server.api_state(code9, host9)["game"]
+    assert st["turn"] != p9 and st["last"]["v"] == v9 and st["rolled"] is None
+    while g9.phase == "play":
+        server.api_action({"room": code9, "pid": g9.turn, "type": "roll"})
+        server.api_action({"room": code9, "pid": g9.turn, "type": "place", "v": g9.rolled[-1]["v"]})
+    st = server.api_state(code9, guest9)["game"]
+    assert st["phase"] == "payout" and st["result"]["round"] == 1
+    expect_error(lambda: server.api_action({"room": code9, "pid": guest9, "type": "skip"}), "방장 아닌데 건너뜀")
+    server.api_action({"room": code9, "pid": host9, "type": "skip", "is_host": False})   # is_host는 서버가 정함
+    assert g9.round == 2 and g9.phase == "play"
+    server.api_action({"room": code9, "pid": host9, "type": "abort"})
+    assert room9.game is None
     print("  [서버] 게임 목록 · 방 생성(게임별) · 참가 · 설정 · 시작 · 재접속 · 진행 · 재시작 · 중단 · 그림 받기 · 시간 종료 · "
-          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 확인")
+          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 · 카지노 확인")
 
 
 if __name__ == "__main__":
@@ -2425,12 +2667,14 @@ if __name__ == "__main__":
     test_puzzle_rules()
     test_ghost_rules()
     test_spot_rules()
+    test_casino_rules()
     test_server_flow()
     test_http_big_drawing()
     test_vault_all_setups()
     test_puzzle_all_setups()
     test_ghost_all_setups()
     test_spot_all_setups()
+    test_casino_all_setups()
     test_bell_all_setups()
     test_relay_all_setups()
     test_cipher_all_setups()
