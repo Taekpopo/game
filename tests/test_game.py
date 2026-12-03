@@ -5,6 +5,8 @@
   - 숫자 암호:    2~4명 × 조커 on/off
   - 그림 릴레이:  3~12명 × 제한 시간 on/off (+ 실제 HTTP로 큰 그림 주고받기)
   - 딱 다섯:      2~8명 × 자동 뒤집기 on/off × 게임 시간 on/off
+  - 비밀 금고:    난이도 3가지 × 감지기 4~6개 × 1~8명 (후보를 직접 좁혀 가며 푸는 가상 플레이어)
+  - 빈틈없이:     난이도 3가지 × 1~8명 × 제한 시간 있음/없음 (퍼즐을 실제로 풀어서 제출)
 무작위 게임을 끝까지 돌리며 규칙과 정보 공개 범위를 검증한다.
 """
 import itertools
@@ -20,7 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import server  # noqa: E402
 from games import GAMES, GameError  # noqa: E402
-from games import bell, cipher, relay  # noqa: E402
+from games import bell, cipher, puzzle, relay, vault  # noqa: E402
 from games.traitors import (EVIL, GOOD, MISSION_SIZES, OPTIONAL_ROLES, ROLE_INFO,  # noqa: E402
                             TEAM_COUNTS, Game, fails_needed, validate_setup)
 
@@ -1104,6 +1106,495 @@ def test_bell_rules():
 
 
 # ===========================================================================
+# 비밀 금고
+# ===========================================================================
+
+VAULT_GAMES = 4      # 난이도 × 감지기 수 × 인원마다
+VAULT_VIEW_KEYS = {"phase", "gid", "n", "order", "names", "me", "round", "level", "k", "sensors", "status", "out",
+                   "mine", "winners", "ranking", "reason", "log"}
+
+
+def vault_game(n=2, level="normal", k=5, seed=1):
+    return vault.create(players(n), {"level": level, "sensors": k}, rng=random.Random(seed))
+
+
+def vault_solutions(cards, active, skip=None):
+    return [c for c in vault.CODES
+            if all(vault.rule_holds(cards[i], active[i], c) for i in range(len(cards)) if i != skip)]
+
+
+def vault_brute(card_ids):
+    """valid_combos 를 가장 단순한 방법(모든 규칙 조합 × 번호 125개)으로 다시 계산"""
+    out = []
+    for choice in itertools.product(*[range(len(vault.CARD[c]["rules"])) for c in card_ids]):
+        sols = vault_solutions(card_ids, choice)
+        if len(sols) == 1 and all(len(vault_solutions(card_ids, choice, skip=j)) > 1 for j in range(len(card_ids))):
+            out.append((choice, vault.CODE_INDEX[sols[0]]))
+    return sorted(out)
+
+
+def vault_check(g):
+    """정답·숨은 규칙·남의 기록이 끝나기 전에 새어 나가지 않는지"""
+    for p in g.order:
+        v = g.view_for(p)
+        json.dumps(v)
+        if g.phase == "end":
+            assert v["answer"] == list(g.answer) and v["active"] == g.active and set(v["all"]) == set(g.order)
+            continue
+        assert set(v) == VAULT_VIEW_KEYS, set(v) ^ VAULT_VIEW_KEYS
+        assert v["mine"]["history"] == g.pl[p]["history"]
+        for q, s in v["status"].items():
+            assert set(s) == {"state", "used", "total"} and s["total"] == g.pl[q]["total"]
+            if s["state"] != "out":
+                assert s["used"] == len(g.pl[q]["history"][-1]["checks"]) <= vault.TESTS_PER_ROUND
+                assert g.pl[q]["history"][-1]["round"] == g.round
+        assert all(set(sn) == {"id", "title", "rules"} for sn in v["sensors"])
+
+
+def play_vault(n, level, k, rng):
+    """후보를 직접 좁혀 가며 푸는 사람(가끔 찍는 사람 포함)으로 끝까지 진행"""
+    g = vault_game(n, level, k, seed=rng.random())
+    combos = vault.valid_combos(g.cards)
+    assert (tuple(g.active), vault.CODE_INDEX[g.answer]) in combos
+    obs = {p: [] for p in g.order}
+    reckless = {p: rng.random() < 0.3 for p in g.order}
+    while g.phase == "play":
+        assert g.round < 100, "게임이 끝나지 않음"
+        for p in g.alive():
+            if g.phase != "play":
+                break
+            if g.pl[p]["state"] != "play":
+                continue
+            cand = sorted(vault.possible_answers(g.cards, obs[p], combos))
+            assert g.answer in cand, "정답이 후보에서 빠짐"
+            if len(cand) == 1 or (reckless[p] and rng.random() < 0.1):
+                g.act(p, "guess", {"code": list(rng.choice(cand))})
+                continue
+            code = rng.choice(vault.CODES) if rng.random() < 0.3 else rng.choice(cand)
+            for s in rng.sample(range(g.k), rng.randint(0, vault.TESTS_PER_ROUND)):
+                ok = g.test(p, list(code), s)
+                assert ok == vault.rule_holds(g.cards[s], g.active[s], code)
+                obs[p].append((code, s, ok))
+            g.act(p, "finish", {})
+        vault_check(g)
+    vault_check(g)
+    solved = [r["pid"] for r in g.ranking if r["result"] in ("win", "solved")]
+    assert {r["pid"] for r in g.ranking} == set(g.order) and len(g.ranking) == n
+    assert all(tuple(g.pl[p]["guess"]) == g.answer for p in solved)
+    if g.winners:
+        best = min(g.pl[p]["total"] for p in solved)
+        assert set(g.winners) == {p for p in solved if g.pl[p]["total"] == best}
+    else:
+        assert not solved and set(g.out) == set(g.order)
+    expect_error(lambda: g.act(g.order[0], "finish", {}), "끝난 뒤 행동")
+    return g
+
+
+def test_vault_all_setups():
+    rng = random.Random(21)
+    count, rounds, nobody = 0, [], 0
+    for level in vault.LEVEL_IDS:
+        for k in vault.SENSOR_COUNTS:
+            for n in (1, 2, 4, 8):
+                for _ in range(VAULT_GAMES):
+                    g = play_vault(n, level, k, rng)
+                    count += 1
+                    rounds.append(g.round)
+                    nobody += not g.winners
+    print(f"  [비밀 금고] 난이도 3 × 감지기 4~6개 × 1~8명, {count}게임 끝까지 진행 — 정답 유일·감지기 필요·정보 공개 범위 확인 "
+          f"(평균 {sum(rounds) / len(rounds):.1f}라운드, 모두 탈락 {nobody}게임)")
+
+
+def test_vault_rules():
+    # ---- 규칙 카드
+    assert len(vault.CARDS) == len(vault.CARD) == 29
+    for c in vault.CARDS:
+        assert all(c["masks"]) and len(c["rules"]) == len(c["masks"]) >= 2, c["id"]
+        assert c["partition"] == (c["tier"] < 3), c["id"]      # 기본 카드는 후보가 겹치지 않고 빈틈도 없음
+        for t in c["rules"] + [c["title"]]:
+            assert "@" not in vault.plain(t), t
+    holds = vault.rule_holds
+    assert holds("cmp3-0", 0, (2, 5, 5)) and not holds("cmp3-0", 0, (3, 1, 1)) and holds("cmp4-2", 1, (1, 1, 4))
+    assert holds("vs-12", 2, (1, 4, 3)) and holds("vs-02", 1, (2, 5, 2)) and holds("sum-01", 1, (2, 4, 1))
+    assert holds("evens", 3, (2, 4, 4)) and holds("same", 1, (2, 4, 4)) and holds("same", 2, (3, 3, 3))
+    assert holds("order", 0, (1, 3, 5)) and holds("order", 1, (5, 2, 1)) and holds("order", 2, (1, 3, 3))
+    assert holds("ones", 2, (1, 1, 1)) and holds("fives", 1, (5, 1, 2)) and holds("sum9", 1, (2, 3, 4))
+    assert holds("spread", 0, (3, 4, 4)) and holds("spread", 3, (1, 5, 2)) and holds("sumpar", 0, (1, 1, 1))
+    assert holds("max", 1, (1, 5, 3)) and not any(holds("max", i, (5, 5, 1)) for i in range(3))
+    assert holds("min", 2, (4, 3, 2)) and holds("lt3", 0, (1, 4, 4)) and holds("even", 2, (1, 1, 4))
+    assert holds("pair6", 2, (1, 2, 4)) and holds("pairEq", 1, (3, 1, 3))
+    assert vault.code_text((3, 1, 5)) == "해3 달1 별5" and vault.plain("@0 < @2") == "해 < 별"
+    # ---- 조합 계산이 단순 계산과 같은지
+    rng = random.Random(5)
+    for level in vault.LEVEL_IDS:
+        for k in (4, 5):
+            for _ in range(3):
+                ids = vault._pick_cards(rng, level, k)
+                assert sorted(vault.valid_combos(ids)) == vault_brute(ids), ids
+    # ---- 문제 만들기: 정답 하나 · 모든 감지기 필요 · 난이도별 카드
+    for level in vault.LEVEL_IDS:
+        for k in vault.SENSOR_COUNTS:
+            for seed in range(10):
+                cards, active, ans = vault.generate(random.Random(seed), level, k)
+                assert len(cards) == len(set(cards)) == len(active) == k
+                tiers = [vault.CARD[c]["tier"] for c in cards]
+                if level == "easy":
+                    assert max(tiers) == 1
+                elif level == "normal":
+                    assert tiers.count(3) <= 1
+                else:
+                    assert tiers.count(3) >= 2
+                assert vault_solutions(cards, active) == [ans]
+                assert all(len(vault_solutions(cards, active, skip=j)) > 1 for j in range(k)), "쓸모없는 감지기"
+                assert len(vault.possible_answers(cards, [])) >= vault.MIN_ANSWERS[level], "검사 없이 풀리는 문제"
+    # ---- 설정
+    s = vault.default_settings()
+    assert s == {"level": "normal", "sensors": 5}
+    vault.update_settings(s, {"level": "hard", "sensors": "6"}, 1)
+    assert s == {"level": "hard", "sensors": 6}
+    for bad in ({"level": "x"}, {"sensors": 7}, {"sensors": "a"}, {"sensors": None}):
+        expect_error(lambda: vault.update_settings(s, bad, 1), f"잘못된 설정 허용 {bad}")
+    assert not vault.lobby_view(s, 1)["errors"] and vault.lobby_view(s, 9)["errors"]
+    expect_error(lambda: vault.create(players(9), s), "9명 시작")
+
+    # ---- 진행: 검사 · 번호 고정 · 3번 제한 · 마치기/되돌리기 · 방장 건너뛰기
+    g = vault_game(3, "normal", 5, seed=3)
+    a, b, c = g.order
+    wrong = next(x for x in vault.CODES if x != g.answer)
+    other = next(x for x in vault.CODES if x not in (wrong, g.answer))
+    g.act(a, "test", {"code": list(wrong), "sensor": 0})
+    assert g.pl[a]["history"] == [{"round": 1, "code": list(wrong), "checks": [[0, holds(g.cards[0], g.active[0], wrong)]]}]
+    expect_error(lambda: g.act(a, "test", {"code": list(other), "sensor": 1}), "라운드 중 번호 바꿈")
+    expect_error(lambda: g.act(a, "test", {"code": list(wrong), "sensor": 0}), "같은 감지기 두 번")
+    for bad in ([1, 2], [0, 1, 1], [1, 2, 6], "abc", None, [1, "x", 3], [1, 2, 3, 4]):
+        expect_error(lambda: g.act(b, "test", {"code": bad, "sensor": 0}), f"잘못된 번호 {bad}")
+    for bad in (-1, 5, "x", None):
+        expect_error(lambda: g.act(b, "test", {"code": [1, 1, 1], "sensor": bad}), f"잘못된 감지기 {bad}")
+    expect_error(lambda: g.act(a, "nope", {}), "없는 행동")
+    expect_error(lambda: g.act("stranger", "finish", {}), "참가자 아님")
+    g.act(a, "test", {"code": list(wrong), "sensor": 1})
+    g.act(a, "test", {"code": list(wrong), "sensor": 2})
+    expect_error(lambda: g.act(a, "test", {"code": list(wrong), "sensor": 3}), "한 라운드 4번 검사")
+    v = g.view_for(b)
+    assert v["status"][a] == {"state": "play", "used": 3, "total": 3} and v["mine"]["history"][-1]["checks"] == []
+    vault_check(g)
+    g.act(a, "finish", {})
+    expect_error(lambda: g.act(a, "test", {"code": list(wrong), "sensor": 3}), "마친 뒤 검사")
+    expect_error(lambda: g.act(a, "finish", {}), "두 번 마침")
+    g.act(a, "resume", {})
+    expect_error(lambda: g.act(a, "resume", {}), "진행 중인데 되돌리기")
+    g.act(a, "finish", {})
+    expect_error(lambda: g.act(b, "skip", {"is_host": False}), "방장 아닌데 건너뜀")
+    expect_error(lambda: g.act(b, "skip", {"is_host": True}), "자기 라운드를 안 마치고 건너뜀")
+    g.act(a, "skip", {"is_host": True})
+    assert g.round == 2 and all(g.pl[p]["state"] == "play" for p in g.order)
+    assert [h["round"] for h in g.pl[b]["history"]] == [1, 2] and g.pl[a]["total"] == 3
+    expect_error(lambda: g.act(a, "skip", {"is_host": True}), "자기 라운드 중 건너뜀")
+    # ---- 라운드 2: b 틀린 도전 → 라운드가 끝나면 탈락
+    g.act(b, "guess", {"code": list(wrong)})
+    assert g.view_for(a)["status"][b]["state"] == "guess" and g.out == []
+    expect_error(lambda: g.act(b, "test", {"code": [1, 1, 1], "sensor": 0}), "도전 뒤 검사")
+    expect_error(lambda: g.act(b, "resume", {}), "도전 취소")
+    g.act(a, "finish", {})
+    g.act(c, "finish", {})
+    assert g.round == 3 and g.out == [b] and g.pl[b]["state"] == "out" and g.pl[b]["out_round"] == 2
+    expect_error(lambda: g.act(b, "test", {"code": [1, 1, 1], "sensor": 0}), "탈락자 검사")
+    expect_error(lambda: g.act(b, "guess", {"code": list(g.answer)}), "탈락자 도전")
+    vault_check(g)
+    # ---- 라운드 3: a 와 c 둘 다 맞힘 → 검사가 적은 c 승리
+    g.act(c, "test", {"code": list(g.answer), "sensor": 4})
+    assert g.pl[c]["history"][-1]["checks"] == [[4, True]], "정답은 모든 숨은 규칙에 맞아야 함"
+    g.act(a, "guess", {"code": list(g.answer)})
+    assert g.phase == "play"
+    g.act(c, "guess", {"code": list(g.answer)})
+    assert g.phase == "end" and g.winners == [c]
+    assert [(r["pid"], r["place"], r["result"]) for r in g.ranking] == [(c, 1, "win"), (a, 2, "solved"), (b, None, "out")]
+    v = g.view_for(b)
+    assert v["answer"] == list(g.answer) and v["all"][a]["total"] == 3 and v["all"][b]["guess"] == list(wrong)
+    expect_error(lambda: g.act(a, "finish", {}), "끝난 뒤 행동")
+    vault_check(g)
+    # ---- 공동 승리 · 모두 탈락 · 혼자 하기
+    g = vault_game(2, "easy", 4, seed=4)
+    a, b = g.order
+    g.act(a, "guess", {"code": list(g.answer)})
+    g.act(b, "guess", {"code": list(g.answer)})
+    assert g.winners == [a, b] and [r["place"] for r in g.ranking] == [1, 1] and "똑같이" in g.reason
+    g = vault_game(2, "hard", 6, seed=5)
+    a, b = g.order
+    wrong = next(x for x in vault.CODES if x != g.answer)
+    g.act(a, "guess", {"code": list(wrong)})
+    g.act(b, "guess", {"code": list(wrong)})
+    assert g.phase == "end" and g.winners == [] and g.out == [a, b] and "실패" in g.reason
+    assert [r["pid"] for r in g.ranking] == [b, a]
+    g = vault_game(1, "easy", 4, seed=6)
+    (p,) = g.order
+    g.act(p, "finish", {})
+    assert g.round == 2
+    expect_error(lambda: g.act(p, "skip", {"is_host": True}), "혼자인데 건너뜀")
+    g.act(p, "guess", {"code": list(g.answer)})
+    assert g.phase == "end" and g.winners == [p]
+    print("  [비밀 금고] 규칙 카드 29장 · 조합 계산 · 문제 생성(정답 하나·감지기 모두 필요) · 검사/번호 고정/3번 제한 · "
+          "마치기·되돌리기·건너뛰기 · 도전/탈락 · 승자(검사 적은 순) 확인")
+
+
+# ===========================================================================
+# 빈틈없이
+# ===========================================================================
+
+PUZZLE_GAMES = 5     # 난이도 × 인원 × 제한 시간마다
+
+
+def puzzle_game(n=3, level="normal", rounds=3, time_limit=120, seed=1):
+    clock = FakeClock()
+    g = puzzle.create(players(n), {"level": level, "rounds": rounds, "time": time_limit},
+                      rng=random.Random(seed), clock=clock)
+    return g, clock
+
+
+def puzzle_start(g, clock):
+    clock.t = max(clock.t, g.start_at)
+    g.tick()
+    assert g.phase == "play"
+
+
+def puzzle_answer(g):
+    return puzzle.solve(g.puzzle["board"], [p["id"] for p in g.puzzle["pieces"]])
+
+
+def puzzle_connected(cells):
+    cells = {tuple(x) for x in cells}
+    start = next(iter(cells))
+    seen, stack = {start}, [start]
+    while stack:
+        r, c = stack.pop()
+        for dr, dc in puzzle.DIRS:
+            nxt = (r + dr, c + dc)
+            if nxt in cells and nxt not in seen:
+                seen.add(nxt)
+                stack.append(nxt)
+    return len(seen) == len(cells)
+
+
+def puzzle_check(g):
+    """퍼즐·정답이 정해진 때에만 공개되는지, 점수 합이 맞는지"""
+    for p in g.order:
+        v = g.view_for(p)
+        json.dumps(v)
+        if g.phase == "ready":
+            assert v["puzzle"] is None and v["starts_in"] is not None, "카운트다운 중 퍼즐 공개"
+        else:
+            assert set(v["puzzle"]) == {"rows", "cols", "board", "pieces"}
+        if g.phase in ("ready", "play"):
+            assert v["solution"] is None, "푸는 중 정답 공개"
+        else:
+            assert v["solution"] == g.puzzle["solution"]
+    for p in g.order:
+        sc = g.scores[p]
+        assert sc["solved"] <= g.round and sc["pts"] >= sc["solved"] and sc["pts"] <= 3 * sc["solved"]
+
+
+def play_puzzle_game(n, level, time_limit, rng):
+    g, clock = puzzle_game(n, level, rounds=rng.choice(puzzle.ROUND_OPTIONS), time_limit=time_limit, seed=rng.random())
+    host = g.order[0]
+    steps = 0
+    while g.phase != "end":
+        steps += 1
+        assert steps < 3000, "게임이 끝나지 않음"
+        clock.t += rng.choice([0.2, 1, 3, 8, 15])
+        g.tick()
+        if g.phase == "play":
+            for p in g.order:
+                st = g.status[p]
+                if st["done"] or st["passed"] or g.phase != "play":
+                    continue
+                r = rng.random()
+                if r < 0.25:
+                    g.act(p, "solve", {"cells": puzzle_answer(g), "ms": rng.choice([0, 500, 10 ** 9, None, "x", -5]) if rng.random() < 0.2
+                                       else (g._elapsed() - rng.random()) * 1000})
+                    assert 0 <= g.status[p]["ms"] <= g._elapsed() * 1000 + 1 if g.phase == "play" else True
+                elif r < 0.30:
+                    wrong = puzzle_answer(g)
+                    wrong[0] = wrong[-1]
+                    expect_error(lambda: g.act(p, "solve", {"cells": wrong, "ms": 1}), "틀린 배치 인정")
+                elif r < 0.33:
+                    g.act(p, "pass", {})
+            if g.phase == "play" and not time_limit and rng.random() < 0.05:
+                g.act(host, "skip", {"is_host": True})
+        elif g.phase == "result" and rng.random() < 0.3:
+            g.act(host, "skip", {"is_host": True})
+        if steps % 5 == 0 or g.phase == "end":
+            puzzle_check(g)
+    assert g.round == g.rounds
+    assert [r["pid"] for r in g.ranking] and {r["pid"] for r in g.ranking} == set(g.order)
+    places = [r["place"] for r in g.ranking]
+    assert places == sorted(places) and places[0] == 1
+    if g.winners:
+        best = g.scores[g.winners[0]]["pts"]
+        assert best > 0 and all(g.scores[p]["pts"] <= best for p in g.order)
+    else:
+        assert all(g.scores[p]["pts"] == 0 for p in g.order)
+    expect_error(lambda: g.act(host, "skip", {"is_host": True}), "끝난 뒤 건너뛰기")
+    return g
+
+
+def test_puzzle_all_setups():
+    rng = random.Random(31)
+    count = rounds = 0
+    for level in puzzle.LEVEL:
+        for n in (1, 2, 5, 8):
+            for time_limit in (0, 60):
+                for _ in range(PUZZLE_GAMES):
+                    g = play_puzzle_game(n, level, time_limit, rng)
+                    count += 1
+                    rounds += g.rounds
+    print(f"  [빈틈없이] 난이도 3 × 1~8명 × 제한 시간 있음/없음, {count}게임({rounds}라운드) 끝까지 진행 — "
+          f"퍼즐·정답 공개 시점 · 점수 · 순위 확인")
+
+
+def test_puzzle_rules():
+    # ---- 조각과 퍼즐
+    assert {pid: len(o) for pid, o in puzzle.ORIENTS.items()} == {
+        "I3": 2, "L3": 4, "I4": 2, "O4": 1, "T4": 4, "S4": 4, "L4": 8, "L5": 8, "P5": 8,
+        "U5": 4, "V5": 4, "T5": 4, "N5": 8, "Y5": 8, "Z5": 4, "W5": 4, "F5": 8}
+    assert len({p["color"] for p in puzzle.PIECES}) == len(puzzle.PIECES)
+    assert puzzle.has_hole({(0, 0), (0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1), (2, 2)})
+    assert not puzzle.has_hole({(0, 0), (0, 1), (1, 0)})
+    rng = random.Random(9)
+    for level, lv in puzzle.LEVEL.items():
+        for _ in range(40):
+            P = puzzle.generate(rng, level)
+            board = {tuple(x) for x in P["board"]}
+            ids = [p["id"] for p in P["pieces"]]
+            assert len(ids) == len(set(ids)) == lv["pieces"]
+            assert lv["cells"][0] <= len(board) == sum(puzzle.SIZE[i] for i in ids) <= lv["cells"][1]
+            assert (P["rows"], P["cols"]) == puzzle.dims(board) and min(P["rows"], P["cols"]) >= 3
+            assert max(P["rows"], P["cols"]) <= lv["side"] and len(board) >= puzzle.MIN_FILL * P["rows"] * P["cols"]
+            assert min(r for r, _ in board) == 0 and min(c for _, c in board) == 0
+            assert puzzle_connected(board) and not puzzle.has_hole(board)
+            for p in P["pieces"]:
+                assert tuple(map(tuple, p["cells"])) in puzzle.ORIENTS[p["id"]]
+            puzzle.check_solution(P, P["solution"])
+            puzzle.check_solution(P, puzzle.solve(P["board"], ids))
+    assert puzzle.solve([[0, 0], [0, 1], [0, 2], [1, 0]], ["O4"]) is None
+    # ---- 배치 검사
+    P = puzzle.generate(random.Random(3), "normal")
+    good = P["solution"]
+    bad_cases = {
+        "조각 수": good[:-1],
+        "조각 순서(모양 다름)": good[::-1],
+        "겹침": [good[0], good[0]] + good[2:],
+        "칸 중복": [good[0][:-1] + [good[0][0]]] + good[1:],
+        "판 밖": [[[r + 50, c] for r, c in good[0]]] + good[1:],
+        "숫자가 아님": [[["a", 0]] * len(good[0])] + good[1:],
+        "형식": "abc",
+    }
+    for why, cells in bad_cases.items():
+        expect_error(lambda: puzzle.check_solution(P, cells), f"잘못된 배치 인정: {why}")
+    # ---- 설정
+    s = puzzle.default_settings()
+    assert s == {"level": "normal", "rounds": 5, "time": 120}
+    puzzle.update_settings(s, {"level": "hard", "rounds": "7", "time": "0"}, 3)
+    assert s == {"level": "hard", "rounds": 7, "time": 0}
+    for bad in ({"level": "x"}, {"rounds": 4}, {"time": 30}, {"time": "a"}):
+        expect_error(lambda: puzzle.update_settings(s, bad, 1), f"잘못된 설정 허용 {bad}")
+    assert not puzzle.lobby_view(s, 1)["errors"] and puzzle.lobby_view(s, 9)["errors"]
+
+    # ---- 진행: 카운트다운 → 풀기 → 결과 → 다음 라운드 → 시간 종료 → 끝
+    g, clock = puzzle_game(3, "easy", rounds=2, time_limit=60)
+    a, b, c = g.order
+    assert g.phase == "ready" and g.view_for(a)["puzzle"] is None
+    ans = puzzle_answer(g)
+    expect_error(lambda: g.act(a, "solve", {"cells": ans, "ms": 1}), "카운트다운 중 완성")
+    clock.t = g.start_at - 0.01
+    g.tick()
+    assert g.phase == "ready"
+    puzzle_start(g, clock)
+    puzzle_check(g)
+    expect_error(lambda: g.act(a, "solve", {"cells": ans[::-1], "ms": 1}), "틀린 배치")
+    expect_error(lambda: g.act("stranger", "solve", {"cells": ans, "ms": 1}), "참가자 아님")
+    expect_error(lambda: g.act(a, "nope", {}), "없는 행동")
+    clock.t += 10
+    g.act(b, "solve", {"cells": ans, "ms": 9500})
+    assert g.status[b] == {"done": True, "ms": 9500, "passed": False}
+    clock.t += 5
+    g.act(a, "solve", {"cells": ans, "ms": 100})               # 너무 짧게 보냄 → 서버 경과 15초 - 2초
+    assert g.status[a]["ms"] == 13000
+    expect_error(lambda: g.act(a, "solve", {"cells": ans, "ms": 1}), "두 번 완성")
+    expect_error(lambda: g.act(a, "pass", {}), "완성 뒤 포기")
+    assert g.view_for(c)["status"][b]["ms"] == 9500 and g.phase == "play"
+    g.act(c, "solve", {"cells": ans, "ms": float("nan")})      # 이상한 값 → 서버 경과 시간
+    assert g.status[c]["ms"] == 15000
+    assert g.phase == "result" and g.next_at == clock.t + puzzle.RESULT_SECS
+    assert [(r["pid"], r["place"], r["pts"]) for r in g.last["results"]] == [(b, 1, 3), (a, 2, 2), (c, 3, 1)]
+    assert {p: g.scores[p]["pts"] for p in g.order} == {a: 2, b: 3, c: 1}
+    puzzle_check(g)
+    expect_error(lambda: g.act(a, "solve", {"cells": ans, "ms": 1}), "결과 중 완성")
+    clock.t = g.next_at
+    g.tick()
+    assert g.round == 2 and g.phase == "ready" and not any(s["done"] for s in g.status.values())
+    puzzle_start(g, clock)
+    ans = puzzle_answer(g)
+    clock.t = g.deadline + 0.5                                   # 시간이 끝난 직후 도착 → 인정
+    g.tick()
+    g.act(a, "solve", {"cells": ans, "ms": 70000})
+    assert g.status[a]["ms"] == 60500
+    clock.t = g.deadline + puzzle.GRACE
+    g.tick()
+    assert g.phase == "end" and g.last["why"] == "time" and g.last["missed"] == [b, c]
+    assert {p: g.scores[p]["pts"] for p in g.order} == {a: 5, b: 3, c: 1}
+    assert [(r["pid"], r["place"]) for r in g.ranking] == [(a, 1), (b, 2), (c, 3)] and g.winners == [a]
+    expect_error(lambda: g.act(a, "solve", {"cells": ans, "ms": 1}), "끝난 뒤 완성")
+    expect_error(lambda: g.act(a, "skip", {"is_host": True}), "끝난 뒤 건너뛰기")
+    puzzle_check(g)
+    # ---- 같은 시간이면 같은 등수 · 포기 · 방장 건너뛰기 · 제한 시간 없음
+    g, clock = puzzle_game(3, "hard", rounds=3, time_limit=0, seed=2)
+    a, b, c = g.order
+    puzzle_start(g, clock)
+    ans = puzzle_answer(g)
+    clock.t += 5000                                              # 제한 시간이 없으면 계속 진행 중
+    g.tick()
+    assert g.phase == "play" and g.view_for(a)["time_left"] is None
+    g.act(a, "solve", {"cells": ans, "ms": 4000000})
+    g.act(b, "solve", {"cells": ans, "ms": 4000000})
+    g.act(c, "pass", {})
+    assert [(r["place"], r["pts"]) for r in g.last["results"]] == [(1, 3), (1, 3)] and g.last["missed"] == [c]
+    expect_error(lambda: g.act(b, "skip", {"is_host": False}), "방장 아닌데 건너뜀")
+    g.act(a, "skip", {"is_host": True})                          # 결과 화면 → 바로 다음 라운드
+    assert g.round == 2 and g.phase == "ready"
+    g.act(a, "skip", {"is_host": True})                          # 카운트다운 중에도 라운드를 끝낼 수 있음
+    assert g.phase == "result" and g.last["results"] == [] and g.last["why"] == "skip"
+    g.act(a, "skip", {"is_host": True})
+    puzzle_start(g, clock)
+    g.act(c, "solve", {"cells": puzzle_answer(g), "ms": 1000})
+    g.act(a, "skip", {"is_host": True})
+    assert g.phase == "end" and g.scores[c]["pts"] == 3 and g.scores[a]["pts"] == g.scores[b]["pts"] == 3
+    assert g.ranking[0]["pid"] == c and g.ranking[0]["place"] == 1   # 같은 점수 → 시간 합이 짧은 사람
+    assert [r["place"] for r in g.ranking] == [1, 2, 2] and g.winners == [c]
+    # ---- 아무도 못 풀면 승자 없음 · 혼자 하기
+    g, clock = puzzle_game(2, "normal", rounds=3, time_limit=60, seed=4)
+    for _ in range(3):
+        puzzle_start(g, clock)
+        for p in g.order:
+            g.act(p, "pass", {})
+        if g.phase == "result":
+            clock.t = g.next_at
+            g.tick()
+    assert g.phase == "end" and g.winners == [] and "아무도" in g.reason
+    g, clock = puzzle_game(1, "easy", rounds=3, time_limit=90, seed=5)
+    (p,) = g.order
+    for _ in range(3):
+        puzzle_start(g, clock)
+        clock.t += 7
+        g.act(p, "solve", {"cells": puzzle_answer(g), "ms": 6800})
+        if g.phase == "result":
+            clock.t = g.next_at
+            g.tick()
+    assert g.phase == "end" and g.winners == [p] and g.scores[p] == {"pts": 9, "solved": 3, "total_ms": 20400, "best": 6800}
+    print("  [빈틈없이] 조각 17종 방향 · 퍼즐 생성(빈틈·구멍·크기) · 풀이 · 배치 검사 · 카운트다운 · 시간 보정 · "
+          "점수(3·2·1) · 같은 시간 · 포기 · 방장 건너뛰기 · 시간 종료 · 순위 확인")
+
+
+# ===========================================================================
 # 서버
 # ===========================================================================
 
@@ -1326,7 +1817,60 @@ def test_server_flow():
     assert st["game"]["phase"] == "end" and st["game"]["ranking"]
     server.api_action({"room": code4, "pid": host4, "type": "start"})
     assert room4.game is not g4 and room4.game.phase == "play"
-    print("  [서버] 게임 목록 · 방 생성(게임별) · 참가 · 설정 · 시작 · 재접속 · 진행 · 재시작 · 중단 · 그림 받기 · 시간 종료 · 각자 대기실로 · 종 판정 확인")
+
+    # --- 비밀 금고 방 (혼자서도 시작 가능) ---
+    res = server.api_create({"name": "탐정", "game": "vault"})
+    code5, host5 = res["room"], res["pid"]
+    room5 = server.ROOMS[code5]
+    assert server.api_state(code5, host5)["lobby"] == {"level": "normal", "sensors": 5, "errors": []}
+    server.api_action({"room": code5, "pid": host5, "type": "settings", "level": "easy", "sensors": "4"})
+    assert room5.settings == {"level": "easy", "sensors": 4}
+    expect_error(lambda: server.api_action({"room": code5, "pid": host5, "type": "settings", "level": "x"}), "없는 난이도")
+    server.api_action({"room": code5, "pid": host5, "type": "start"})
+    g5 = room5.game
+    st = server.api_state(code5, host5)["game"]
+    assert st["k"] == 4 and len(st["sensors"]) == 4 and "answer" not in st and st["status"][host5]["state"] == "play"
+    server.api_action({"room": code5, "pid": host5, "type": "test", "code": list(g5.answer), "sensor": 2})
+    assert server.api_state(code5, host5)["game"]["mine"]["history"][-1]["checks"] == [[2, True]]
+    server.api_action({"room": code5, "pid": host5, "type": "guess", "code": list(g5.answer)})
+    st = server.api_state(code5, host5)["game"]
+    assert st["phase"] == "end" and st["winners"] == [host5] and st["answer"] == list(g5.answer)
+    server.api_action({"room": code5, "pid": host5, "type": "start"})
+    assert room5.game is not g5 and room5.game.phase == "play"
+
+    # --- 빈틈없이 방 ---
+    res = server.api_create({"name": "퍼즐왕", "game": "puzzle"})
+    code6, host6 = res["room"], res["pid"]
+    room6 = server.ROOMS[code6]
+    guest6 = server.api_join({"room": code6, "name": "도전자"})["pid"]
+    assert server.api_state(code6, host6)["lobby"] == {"level": "normal", "rounds": 5, "time": 120, "errors": []}
+    server.api_action({"room": code6, "pid": host6, "type": "settings", "level": "easy", "rounds": "3", "time": 60})
+    assert room6.settings == {"level": "easy", "rounds": 3, "time": 60}
+    expect_error(lambda: server.api_action({"room": code6, "pid": guest6, "type": "settings", "rounds": 5}), "방장 아닌데 설정")
+    server.api_action({"room": code6, "pid": host6, "type": "start"})
+    g6 = room6.game
+    clock = FakeClock()
+    clock.t = g6.start_at - 1
+    g6.clock = clock
+    st = server.api_state(code6, guest6)["game"]
+    assert st["phase"] == "ready" and st["puzzle"] is None
+    clock.t = g6.start_at
+    st = server.api_state(code6, guest6)["game"]                  # 상태 요청만으로도 시작
+    assert st["phase"] == "play" and st["puzzle"] and st["solution"] is None
+    ans6 = puzzle.solve(st["puzzle"]["board"], [p["id"] for p in st["puzzle"]["pieces"]])
+    clock.t += 12
+    server.api_action({"room": code6, "pid": guest6, "type": "solve", "cells": ans6, "ms": 11500})
+    assert server.api_state(code6, host6)["game"]["status"][guest6] == {"done": True, "ms": 11500, "passed": False}
+    clock.t = g6.deadline + puzzle.GRACE
+    st = server.api_state(code6, host6)["game"]                   # 시간 종료도 상태 요청 때 처리
+    assert st["phase"] == "result" and st["solution"] and st["scores"][guest6]["pts"] == 3
+    expect_error(lambda: server.api_action({"room": code6, "pid": guest6, "type": "skip"}), "방장 아닌데 건너뜀")
+    server.api_action({"room": code6, "pid": host6, "type": "skip", "is_host": False})   # is_host는 서버가 정함
+    assert room6.game.round == 2
+    server.api_action({"room": code6, "pid": host6, "type": "abort"})
+    assert room6.game is None
+    print("  [서버] 게임 목록 · 방 생성(게임별) · 참가 · 설정 · 시작 · 재접속 · 진행 · 재시작 · 중단 · 그림 받기 · 시간 종료 · "
+          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 확인")
 
 
 if __name__ == "__main__":
@@ -1334,8 +1878,12 @@ if __name__ == "__main__":
     test_cipher_rules()
     test_relay_rules()
     test_bell_rules()
+    test_vault_rules()
+    test_puzzle_rules()
     test_server_flow()
     test_http_big_drawing()
+    test_vault_all_setups()
+    test_puzzle_all_setups()
     test_bell_all_setups()
     test_relay_all_setups()
     test_cipher_all_setups()

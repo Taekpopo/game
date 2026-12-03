@@ -2,15 +2,21 @@
 
 사용법:  python tools/bots.py 방코드 봇수 [--url http://127.0.0.1:8000] [--minutes 20]
 예)      python tools/bots.py ABCD 6
-지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher), 그림 릴레이(relay), 딱 다섯(bell)
+지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher), 그림 릴레이(relay), 딱 다섯(bell), 비밀 금고(vault),
+          빈틈없이(puzzle)
 """
 import argparse
 import json
 import math
+import os
 import random
+import sys
 import time
 import urllib.error
 import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from games import puzzle, vault  # noqa: E402  (금고 봇은 규칙 카드 정의, 퍼즐 봇은 퍼즐 풀이를 씀)
 
 
 def call(base, path, body=None):
@@ -122,7 +128,35 @@ def play_bell(act, pid, g):
         act(type="flip")
 
 
-PLAYERS = {"traitors": play_traitors, "cipher": play_cipher, "relay": play_relay, "bell": play_bell}
+def play_vault(act, pid, g):
+    """자기 검사 결과만으로 정답 후보를 좁히고, 하나만 남으면 도전한다. 한 번에 한 가지씩 천천히."""
+    if g["phase"] != "play" or g["status"][pid]["state"] != "play" or random.random() < 0.4:
+        return
+    ids = [s["id"] for s in g["sensors"]]
+    hist = g["mine"]["history"]
+    obs = [(tuple(h["code"]), s, ok) for h in hist if h["code"] for s, ok in h["checks"]]
+    cand = sorted(vault.possible_answers(ids, obs))
+    cur = hist[-1]
+    if len(cand) == 1:
+        act(type="guess", code=list(cand[0]))
+    elif len(cur["checks"]) < vault.TESTS_PER_ROUND:
+        left = [i for i in range(g["k"]) if all(c[0] != i for c in cur["checks"])]
+        act(type="test", code=cur["code"] or list(random.choice(cand)), sensor=random.choice(left))
+    else:
+        act(type="finish")
+
+
+def play_puzzle(act, pid, g):
+    """시작하고 몇 초 지나면 가끔씩 완성한다 (진짜로 풀어서 보냄)."""
+    st = g["status"][pid]
+    if g["phase"] != "play" or st["done"] or st["passed"] or g["elapsed"] < 6 or random.random() > 0.12:
+        return
+    P = g["puzzle"]
+    act(type="solve", cells=puzzle.solve(P["board"], [p["id"] for p in P["pieces"]]), ms=int(g["elapsed"] * 1000))
+
+
+PLAYERS = {"traitors": play_traitors, "cipher": play_cipher, "relay": play_relay, "bell": play_bell,
+           "vault": play_vault, "puzzle": play_puzzle}
 
 
 def main():
