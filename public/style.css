@@ -918,6 +918,72 @@ td.pz-plus { color: var(--ok); font-weight: 700; }
   .sp-pl { font-size: .8rem; }
 }
 
+/* ======================================================================
+   주사위 카지노
+   ====================================================================== */
+.cs-head { display: flex; gap: 10px; align-items: center; margin-bottom: 4px; }
+.cs-round { font-weight: 800; color: var(--accent); }
+.cs-die { width: 30px; height: 30px; display: inline-block; flex: none; filter: drop-shadow(0 2px 2px rgba(0, 0, 0, .35)); }
+.cs-die.big { width: 40px; height: 40px; }
+.cs-actions { flex-direction: column; align-items: stretch; }
+.cs-roll { display: flex; flex-wrap: wrap; gap: 8px; }
+.cs-grp {
+  display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 10px; border-radius: 12px;
+  background: var(--bg2); border: 2px solid var(--line); color: var(--text); font: inherit;
+}
+.cs-grp.pick { cursor: pointer; }
+.cs-grp.pick:hover { border-color: #3d4c80; }
+.cs-grp.chosen { border-color: var(--accent); background: rgba(122, 162, 255, .16); }
+.cs-grp small { font-size: .78rem; color: var(--muted); }
+.cs-faces { display: flex; gap: 3px; flex-wrap: wrap; justify-content: center; max-width: 150px; }
+.cs-roll.small .cs-die { width: 20px; height: 20px; }
+.cs-roll.small .cs-grp { padding: 4px 6px; }
+.cs-last { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: .9rem; }
+.cs-last .cs-roll { margin-top: 6px; }
+.cs-rollbtn { font-size: 1.15rem; }
+.cs-board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.cs-casino {
+  border: 2px solid var(--line); border-radius: 12px; padding: 10px; background: var(--bg2);
+  display: flex; flex-direction: column; gap: 8px; min-width: 0;
+}
+.cs-casino.can { cursor: pointer; border-style: dashed; border-color: #3d4c80; }
+.cs-casino.hot { border-color: var(--accent); border-style: solid; box-shadow: 0 0 0 3px rgba(122, 162, 255, .18); }
+.cs-ch { display: flex; align-items: center; gap: 8px; }
+.cs-bills { display: flex; flex-wrap: wrap; gap: 4px; }
+.cs-bill {
+  background: linear-gradient(180deg, #3f8f5b, #2e6e45); color: #eafff0; font-weight: 800; font-size: .82rem;
+  padding: 2px 7px; border-radius: 5px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .25);
+}
+.cs-rows { display: flex; flex-direction: column; gap: 4px; min-height: 22px; }
+.cs-row { display: flex; align-items: center; gap: 6px; font-size: .82rem; min-width: 0; }
+.cs-row.me .cs-who { color: var(--accent); font-weight: 700; }
+.cs-row.tied { opacity: .6; }
+.cs-row.tied .cs-pips { text-decoration: line-through; }
+.cs-who { flex: 0 1 auto; min-width: 0; max-width: 5.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cs-pips { display: inline-flex; flex-wrap: wrap; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.cs-pip { width: 9px; height: 9px; border-radius: 2px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .3); }
+.cs-get { color: var(--ok); font-weight: 800; white-space: nowrap; }
+.cs-tie { color: var(--evil); font-size: .72rem; font-weight: 700; white-space: nowrap; }
+.cs-sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: middle; margin-right: 4px; }
+.cs-pls { display: flex; flex-direction: column; gap: 6px; }
+.cs-pl { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.cs-pl.me { border-color: #3d4c80; }
+.cs-pl.turn { border-color: var(--accent); }
+.cs-money { margin-left: auto; font-weight: 800; color: var(--ok); }
+.cs-gains { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 6px 0; }
+.cs-gain b { color: var(--ok); }
+td.cs-bl { font-size: .8rem; color: var(--muted); }
+#cs-turn.low { color: var(--evil); font-weight: 700; }
+@media (max-width: 700px) {
+  .cs-board { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .cs-casino { padding: 8px; }
+  .cs-die.big { width: 32px; height: 32px; }
+  /* 좁은 화면: 주사위 점 대신 색 점 하나만 보여 주고 이름 자리를 넓힘 */
+  .cs-pips { flex: none; order: -1; }
+  .cs-pip:not(:first-child) { display: none; }
+  .cs-who { flex: 1 1 auto; max-width: none; }
+}
+
 @media (max-width: 560px) {
   .gh-board { gap: 3px; padding: 4px; }
   .gh-exit { font-size: .5rem; top: 1px; }
