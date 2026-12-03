@@ -7,6 +7,8 @@
   - 딱 다섯:      2~8명 × 자동 뒤집기 on/off × 게임 시간 on/off
   - 비밀 금고:    난이도 3가지 × 감지기 4~6개 × 1~8명 (후보를 직접 좁혀 가며 푸는 가상 플레이어)
   - 빈틈없이:     난이도 3가지 × 1~8명 × 제한 시간 있음/없음 (퍼즐을 실제로 풀어서 제출)
+  - 유령 탈출:    무작위 배치·이동으로 600게임 (잡기·탈출·정보 공개 범위)
+  - 짝꿍 그림:    모으기/털어내기 × 카드 수 3가지 × 1~8명 (정답·오답·반응 시간 판정)
 무작위 게임을 끝까지 돌리며 규칙과 정보 공개 범위를 검증한다.
 """
 import itertools
@@ -22,7 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import server  # noqa: E402
 from games import GAMES, GameError  # noqa: E402
-from games import bell, cipher, puzzle, relay, vault  # noqa: E402
+from games import bell, cipher, ghost, puzzle, relay, spot, vault  # noqa: E402
 from games.traitors import (EVIL, GOOD, MISSION_SIZES, OPTIONAL_ROLES, ROLE_INFO,  # noqa: E402
                             TEAM_COUNTS, Game, fails_needed, validate_setup)
 
@@ -1595,6 +1597,494 @@ def test_puzzle_rules():
 
 
 # ===========================================================================
+# 유령 탈출
+# ===========================================================================
+
+GHOST_GAMES = 600
+
+
+def ghost_game(seed=1, goods=((0, 1, 2, 3), (4, 5, 6, 7))):
+    g = ghost.create(players(2), ghost.default_settings(), rng=random.Random(seed))
+    if goods:
+        for p, gs in zip(g.order, goods):
+            g.act(p, "setup", {"goods": list(gs)})
+    return g
+
+
+def ghost_put(g, spots):
+    """판을 비우고 spots = {(r, c): (pid, good)} 대로 다시 놓는다 (테스트용)."""
+    pool = {p: [x for x in g.pieces if x["owner"] == p] for p in g.order}
+    for x in g.pieces:
+        x["pos"] = None
+    for cell, (p, good) in spots.items():
+        x = next(x for x in pool[p] if x["pos"] is None and x["out"] is None and x["good"] == good)
+        x["pos"] = cell
+
+
+def ghost_check(g):
+    cells = [x["pos"] for x in g.pieces if x["pos"]]
+    assert len(cells) == len(set(cells)), "한 칸에 유령 둘"
+    for p in g.order:
+        mine = g.mine(p)
+        assert len(mine) == 8
+        if g.ready[p]:
+            assert sum(1 for x in mine if x["good"]) == ghost.EACH
+        for x in mine:
+            assert (x["pos"] is None) == (x["out"] is not None)
+    # 정보 공개 범위: 상대 유령(판 위·탈출)의 정체는 끝나기 전엔 안 보임. 잡힌 유령은 공개
+    end = g.phase == "end"
+    for viewer in g.order + ["zz"]:
+        v = g.view_for(viewer)
+        assert len(v["board"]) == len(cells)
+        for b in v["board"]:
+            assert ("good" in b) == (end or (b["owner"] == viewer and g.ready[viewer])), (viewer, b)
+        for p, outs in v["out"].items():
+            real = [x for x in g.mine(p) if x["out"]]
+            if end or p == viewer:
+                assert len(outs) == len(real)
+            else:
+                assert all(o["how"] == "caught" for o in outs)
+                assert len(outs) == sum(1 for x in real if x["out"] == "caught")
+        assert v["me"] == (viewer if viewer in g.order else None)
+
+
+def play_ghost_game(rng):
+    g = ghost.create(players(2), ghost.default_settings(), rng=random.Random(rng.random()))
+    ghost_check(g)
+    expect_error(lambda: g.act(g.current, "move", {"from": [4, 1], "to": [3, 1]}), "배치 전에 움직임")
+    for p in g.order:
+        g.act(p, "setup", {"goods": rng.sample(range(8), 4)})
+        ghost_check(g)
+    assert g.phase == "play"
+    while g.phase == "play":
+        p = g.current
+        other = g.other(p)
+        expect_error(lambda: g.act(other, "move", {"from": [0, 0], "to": [0, 1]}), "남의 차례에 움직임")
+        esc_ = g.can_escape(p)
+        moves = g.legal_moves(p)
+        assert moves or esc_
+        if esc_ and rng.random() < 0.7:
+            g.act(p, "escape", {"at": list(esc_[0])})
+            assert g.phase == "end" and g.winner == p and g.how == "escape"
+            break
+        if rng.random() < 0.05:   # 이상한 수
+            x = next(x for x in g.mine(p) if x["pos"])
+            r, c = x["pos"]
+            expect_error(lambda: g.act(p, "move", {"from": [r, c], "to": [r + 1, c + 1]}), "대각선")
+            expect_error(lambda: g.act(p, "move", {"from": [r, c], "to": [r, c]}), "제자리")
+        bad_exit = [x["pos"] for x in g.mine(p) if x["pos"] in ghost.exit_cells(g.side[p]) and not x["good"]]
+        if bad_exit:
+            expect_error(lambda: g.act(p, "escape", {"at": list(bad_exit[0])}), "나쁜 유령 탈출")
+        caps = [m for m in moves if g.at(m[1])]
+        frm, to = rng.choice(caps if caps and rng.random() < 0.5 else moves)
+        before = {q: (g.lost(q, True), g.lost(q, False)) for q in g.order}
+        g.act(p, "move", {"from": list(frm), "to": list(to)})
+        ghost_check(g)
+        if g.phase == "end":
+            if g.how == "good4":
+                assert g.winner == p and g.lost(other, True) == 4 and before[other][0] == 3
+            elif g.how == "bad4":
+                assert g.winner == other and g.lost(other, False) == 4 and before[other][1] == 3
+            else:
+                assert g.how == "draw" and g.winner is None
+    ghost_check(g)
+    return g
+
+
+def test_ghost_all_setups():
+    rng = random.Random(4242)
+    hows = {}
+    for _ in range(GHOST_GAMES):
+        g = play_ghost_game(rng)
+        hows[g.how] = hows.get(g.how, 0) + 1
+    print(f"  [유령 탈출] 무작위 {GHOST_GAMES}게임 끝까지 진행 → 이동·잡기·탈출·정보 공개 범위 확인 "
+          f"(착한 4 잡기 {hows.get('good4', 0)} · 나쁜 4 잡힘 {hows.get('bad4', 0)} · 탈출 {hows.get('escape', 0)} · "
+          f"무승부 {hows.get('draw', 0)})")
+
+
+def test_ghost_rules():
+    a, b = "p0", "p1"
+    # ---- 판: 내 쪽 8칸 · 출구
+    assert ghost.home_cells(0) == [(4, 1), (4, 2), (4, 3), (4, 4), (5, 1), (5, 2), (5, 3), (5, 4)]
+    assert ghost.home_cells(1) == [(1, 1), (1, 2), (1, 3), (1, 4), (0, 1), (0, 2), (0, 3), (0, 4)]
+    assert ghost.exit_cells(0) == [(0, 0), (0, 5)] and ghost.exit_cells(1) == [(5, 0), (5, 5)]
+    # ---- 인원
+    expect_error(lambda: ghost.create(players(1), {}), "1명 시작")
+    expect_error(lambda: ghost.create(players(3), {}), "3명 시작")
+    assert ghost.lobby_view({}, 1)["errors"] and not ghost.lobby_view({}, 2)["errors"] and ghost.lobby_view({}, 3)["errors"]
+    assert ghost.update_settings({}, {"x": 1}, 2) == {}
+    # ---- 배치: 착한 4 · 나쁜 4 · 다시 고치기 · 둘 다 준비되면 시작
+    g = ghost_game(goods=None)
+    for bad in ([0, 1, 2], [0, 1, 2, 3, 4], [0, 0, 1, 2], [0, 1, 2, 8], [-1, 0, 1, 2], ["x", 1, 2, 3], None):
+        expect_error(lambda: g.act(a, "setup", {"goods": bad}), f"잘못된 배치 {bad}")
+    expect_error(lambda: g.act(a, "unready", {}), "준비 전 다시 고치기")
+    g.act(a, "setup", {"goods": [4, 5, 6, 7]})
+    assert g.phase == "setup" and g.ready == {a: True, b: False}
+    assert [x["good"] for x in g.mine(a)] == [False] * 4 + [True] * 4    # 앞줄 나쁜, 뒷줄 착한
+    v = g.view_for(b)
+    assert all("good" not in x for x in v["board"]), "상대 배치가 보임"
+    g.act(a, "unready", {})
+    assert g.ready[a] is False
+    g.act(a, "setup", {"goods": [0, 1, 2, 3]})
+    expect_error(lambda: g.act("zz", "setup", {"goods": [0, 1, 2, 3]}), "참가자 아님")
+    g.act(b, "setup", {"goods": [0, 2, 5, 7]})
+    assert g.phase == "play" and g.current in (a, b)
+    expect_error(lambda: g.act(a, "setup", {"goods": [0, 1, 2, 3]}), "시작 뒤 배치")
+    expect_error(lambda: g.act(a, "unready", {}), "시작 뒤 다시 고치기")
+    ghost_check(g)
+    # 먼저 두는 사람은 무작위 (둘 다 나옴)
+    assert {ghost_game(seed=s).first for s in range(20)} == {0, 1}
+    # ---- 움직이기: 한 칸 · 위아래양옆 · 내 유령 위로 못 감 · 판 밖 못 감 · 남의 유령 못 움직임
+    g = ghost_game()
+    g.turn = 0
+    for frm, to in (([4, 1], [3, 2]), ([4, 1], [2, 1]), ([4, 1], [4, 2]), ([5, 1], [6, 1]), ([1, 1], [2, 1]),
+                    ([3, 3], [2, 3]), ([4, 1], None), (None, [3, 1]), ([4, 1], [3, "x"])):
+        expect_error(lambda: g.act(a, "move", {"from": frm, "to": to}), f"잘못된 이동 {frm}→{to}")
+    expect_error(lambda: g.act(b, "move", {"from": [1, 1], "to": [2, 1]}), "남의 차례")
+    g.act(a, "move", {"from": [4, 1], "to": [3, 1]})
+    assert g.current == b and g.last == {"by": a, "from": [4, 1], "to": [3, 1], "caught": None, "escape": False}
+    g.act(b, "move", {"from": [1, 1], "to": [2, 1]})
+    # ---- 잡기: 잡힌 유령은 모두에게 공개 (b는 뒷줄이 착한 유령 → 앞줄 1,1 자리는 나쁜 유령)
+    g.act(a, "move", {"from": [3, 1], "to": [2, 1]})
+    assert g.last["caught"] == "bad" and g.lost(b, False) == 1 and g.lost(b, True) == 0
+    for viewer in (a, b, "zz"):
+        assert g.view_for(viewer)["out"][b] == [{"good": False, "how": "caught"}]
+        assert g.view_for(viewer)["lost"][b] == {"good": 0, "bad": 1}
+    ghost_check(g)
+    # ---- 착한 유령 4마리를 모두 잡으면 승리
+    g = ghost_game()
+    ghost_put(g, {(2, 2): (a, True), (2, 3): (b, True), (5, 5): (b, False)})
+    for x in [x for x in g.mine(b) if x["good"] and x["pos"] is None]:
+        x["out"] = "caught"
+    assert g.lost(b, True) == 3
+    g.turn = 0
+    g.act(a, "move", {"from": [2, 2], "to": [2, 3]})
+    assert g.phase == "end" and g.winner == a and g.how == "good4"
+    # ---- 내 나쁜 유령 4마리가 모두 잡히면 내가 승리 (잡은 사람이 짐)
+    g = ghost_game()
+    ghost_put(g, {(2, 2): (a, True), (2, 3): (b, False), (0, 2): (b, True)})
+    for x in [x for x in g.mine(b) if not x["good"] and x["pos"] is None][:3]:
+        x["out"] = "caught"
+    g.turn = 0
+    g.act(a, "move", {"from": [2, 2], "to": [2, 3]})
+    assert g.phase == "end" and g.winner == b and g.how == "bad4"
+    # ---- 탈출: 내 착한 유령이 상대 쪽 모서리에 있으면 탈출 → 승리. 나쁜 유령은 안 됨
+    g = ghost_game()
+    ghost_put(g, {(0, 0): (a, False), (0, 5): (a, True), (1, 1): (a, True), (3, 3): (b, True), (2, 2): (b, False)})
+    g.turn = 0
+    expect_error(lambda: g.act(a, "escape", {"at": [0, 0]}), "나쁜 유령 탈출")
+    expect_error(lambda: g.act(a, "escape", {"at": [1, 1]}), "출구 아닌 곳에서 탈출")
+    expect_error(lambda: g.act(a, "escape", {"at": [5, 0]}), "빈 칸에서 탈출")
+    expect_error(lambda: g.act(b, "escape", {"at": [3, 3]}), "남의 차례에 탈출")
+    assert g.can_escape(a) == [(0, 5)] and g.can_escape(b) == []
+    g.act(a, "escape", {"at": [0, 5]})
+    assert g.phase == "end" and g.winner == a and g.how == "escape"
+    assert g.view_for(b)["out"][a] == [{"good": True, "how": "escaped"}]   # 끝나면 공개
+    # 끝나기 전에는 상대가 탈출 시도를 볼 수 없음 (탈출하면 바로 끝나므로 확인만): 아래쪽 b의 출구
+    g = ghost_game()
+    ghost_put(g, {(5, 0): (b, True), (2, 2): (a, True)})
+    g.turn = 1
+    g.act(b, "escape", {"at": [5, 0]})
+    assert g.winner == b
+    # ---- 출구에 있는 유령을 상대가 먼저 잡을 수 있음
+    g = ghost_game()
+    ghost_put(g, {(0, 0): (a, True), (0, 1): (b, False), (4, 4): (a, False), (3, 3): (b, True)})
+    g.turn = 1
+    g.act(b, "move", {"from": [0, 1], "to": [0, 0]})
+    assert g.phase == "play" and g.lost(a, True) == 1 and g.can_escape(a) == []
+    # ---- 둘러싸여도 상대 유령은 잡으러 갈 수 있으니 움직일 수 있음
+    g = ghost_game()
+    ghost_put(g, {(0, 0): (b, False), (0, 1): (a, True), (1, 0): (a, False), (3, 3): (a, True)})
+    assert sorted(g.legal_moves(b)) == [((0, 0), (0, 1)), ((0, 0), (1, 0))]
+    # ---- 움직일 수 있는 유령이 없으면 차례를 넘김 · 둘 다 없으면 무승부 (실제로는 거의 안 생기는 안전장치)
+    g = ghost_game()
+    ghost_put(g, {(3, 3): (a, True)})
+    g.turn = 0
+    assert not g.legal_moves(b) and not g.can_escape(b)
+    g.act(a, "move", {"from": [3, 3], "to": [3, 4]})
+    assert g.current == a and "넘깁니다" in g.log[-1]
+    ghost_put(g, {})
+    g.turn = 1
+    g._next_turn()
+    assert g.phase == "end" and g.how == "draw" and g.winner is None
+    # ---- 너무 오래 끝나지 않으면 무승부
+    g = ghost_game()
+    g.moves = ghost.MAX_MOVES - 1
+    g.turn = 0
+    g.act(a, "move", {"from": [4, 1], "to": [3, 1]})
+    assert g.phase == "end" and g.how == "draw" and g.winner is None
+    # ---- 기권 · 끝난 뒤에는 아무것도 못 함
+    g = ghost_game()
+    g.act(b, "resign", {})
+    assert g.phase == "end" and g.winner == a and g.how == "resign"
+    for kind, data in (("move", {"from": [4, 1], "to": [3, 1]}), ("resign", {}), ("setup", {"goods": [0, 1, 2, 3]}),
+                       ("escape", {"at": [0, 0]}), ("dance", {})):
+        expect_error(lambda: g.act(a, kind, data), f"끝난 뒤 {kind}")
+    expect_error(lambda: ghost_game().act("zz", "resign", {}), "참가자 아닌데 기권")
+    g2 = ghost_game(goods=None)
+    g2.act(a, "resign", {})                                # 배치 중에도 기권 가능
+    assert g2.winner == b
+    v = g.view_for(b)
+    assert all("good" in x for x in v["board"])           # 끝나면 모두 공개
+    print("  [유령 탈출] 판·출구 · 인원 · 배치(4·4, 다시 고치기, 상대에게 안 보임) · 선 무작위 · 이동 규칙 · 잡기 공개 · "
+          "착한 4 잡기 승리 · 나쁜 4 잡힘 승리 · 탈출(착한 유령만) · 출구 유령 잡기 · 차례 넘김 · 무승부 · 기권 확인")
+
+
+# ===========================================================================
+# 짝꿍 그림
+# ===========================================================================
+
+SPOT_GAMES = 4
+
+
+def spot_game(n=3, mode="tower", cards=35, seed=1):
+    clock = FakeClock()
+    g = spot.create(players(n), {"mode": mode, "cards": cards}, rng=random.Random(seed), clock=clock)
+    return g, clock
+
+
+def spot_start(g, clock):
+    clock.t = g.start_at
+    g.tick()
+    assert g.phase == "play"
+
+
+def spot_claim(g, p, ok=True, rt=1000):
+    sym = g.answer(p) if ok else next(s for s in spot.CARDS[g.top(p)] if s != g.answer(p))
+    g.act(p, "claim", {"seq": g.seq, "sym": sym, "rt": rt})
+
+
+def spot_after_pause(g, clock):
+    clock.t = max(clock.t, g.pause_until)
+
+
+def spot_check(g):
+    held = g.center + [c for p in g.order for c in g.piles[p]]
+    assert len(held) == len(set(held)) == g.total, "카드가 사라지거나 늘어남"
+    for c in held:
+        assert sorted(g.faces[c]) == sorted(spot.CARDS[c])
+    for viewer in g.order + ["zz"]:
+        v = g.view_for(viewer)
+        assert v["center"]["left"] == len(g.center)
+        assert {p: x["count"] for p, x in v["piles"].items()} == {p: len(g.piles[p]) for p in g.order}
+        if v["hidden"]:
+            assert v["center"]["card"] is None and all(x["top"] is None for x in v["piles"].values()), "가린 카드가 보임"
+        elif g.phase != "ready":
+            ct = g.center_top()
+            assert (v["center"]["card"] or {}).get("id") == ct
+            for p in g.order:
+                assert (v["piles"][p]["top"] or {}).get("id") == g.top(p)
+        if v["judge"]:
+            assert set(v["judge"]) == {"hits"}, "판정 중 반응 시간이 보임"
+        assert v["me"] == (viewer if viewer in g.order else None)
+        if viewer == "zz":
+            assert v["frozen_in"] is None
+
+
+def play_spot_game(n, mode, cards, rng):
+    g, clock = spot_game(n, mode, cards, seed=rng.random())
+    first = {p: len(g.piles[p]) for p in g.order}
+    spot_check(g)
+    expect_error(lambda: g.act(g.order[0], "claim", {"seq": 0, "sym": 0, "rt": 1}), "시작 전에 누름")
+    spot_start(g, clock)
+    steps = 0
+    while g.phase == "play":
+        steps += 1
+        assert steps < 20000, "끝나지 않음"
+        if clock.t < g.pause_until:
+            p = rng.choice(g.order)
+            expect_error(lambda: g.act(p, "claim", {"seq": g.seq, "sym": 0, "rt": 1}), "결과 보는 중 누름")
+            spot_after_pause(g, clock)
+        for p in rng.sample(g.order, n):
+            if g.phase != "play" or clock.t < g.pause_until:
+                break
+            r = rng.random()
+            if clock.t < g.frozen[p]:
+                if r < 0.2:
+                    expect_error(lambda: spot_claim(g, p), "쉬는 중 누름")
+                continue
+            if g.judge and p in g.judge["hits"]:
+                continue
+            if r < 0.08:
+                wrong = g.stats[p]["wrong"]
+                spot_claim(g, p, ok=False)
+                assert g.stats[p]["wrong"] == wrong + 1 and g.frozen[p] == clock.t + spot.FREEZE
+            elif r < 0.5:
+                seq = g.seq
+                spot_claim(g, p, rt=rng.randint(300, 6000))
+                if g.seq != seq:                     # 모두 맞혀서 기다리지 않고 바로 판정됨
+                    assert len(g.last["others"]) == len([q for q in g.order if q != g.last["by"]
+                                                         and (g.piles[q] or q == g.last["by"])]) or g.mode == "well"
+        clock.t += rng.choice([0.1, 0.2, 0.4, 0.7])
+        g.tick()
+        spot_check(g)
+    spot_check(g)
+    wins = sum(s["wins"] for s in g.stats.values())
+    if mode == "tower":
+        assert not g.center and wins == g.total - n
+        assert all(len(g.piles[p]) == 1 + g.stats[p]["wins"] for p in g.order)
+        best = max(len(g.piles[p]) for p in g.order)
+    else:
+        assert wins == sum(first[p] - len(g.piles[p]) for p in g.order)
+        assert sum(1 for p in g.order if not g.piles[p]) == 1
+        best = min(len(g.piles[p]) for p in g.order)
+    assert set(g.winners) == {p for p in g.order if len(g.piles[p]) == best}
+    assert [r["place"] for r in g.ranking] == sorted(r["place"] for r in g.ranking)
+    return g
+
+
+def test_spot_all_setups():
+    rng = random.Random(777)
+    count = 0
+    for mode in spot.MODES:
+        for cards in spot.CARD_OPTIONS:
+            for n in range(1, 9):
+                for _ in range(SPOT_GAMES):
+                    play_spot_game(n, mode, cards, rng)
+                    count += 1
+    print(f"  [짝꿍 그림] 방식 2 × 카드 수 3 × 1~8명, {count}게임 끝까지 진행 — 카드 보존 · 가림 · 판정 · 순위 확인")
+
+
+def test_spot_rules():
+    # ---- 카드: 57장 · 한 장에 그림 8개 · 어떤 두 장이든 같은 그림은 딱 하나
+    C = spot.CARDS
+    assert len(C) == spot.DECK_SIZE == 57 and all(len(set(c)) == 8 for c in C)
+    assert all(len(set(a) & set(b)) == 1 for a, b in itertools.combinations(C, 2))
+    assert sorted({s for c in C for s in c}) == list(range(57))
+    assert len(spot.SYMBOLS) == 57 and len({e for e, _ in spot.SYMBOLS}) == 57 and len({x for _, x in spot.SYMBOLS}) == 57
+    assert spot.common(C[0], C[1]) in C[0] and spot.common(C[0], C[0]) is None
+    # ---- 설정
+    s = spot.default_settings()
+    assert s == {"mode": "tower", "cards": 35}
+    spot.update_settings(s, {"mode": "well", "cards": "20"}, 3)
+    assert s == {"mode": "well", "cards": 20}
+    for bad in ({"mode": "x"}, {"cards": 21}, {"cards": "x"}):
+        expect_error(lambda: spot.update_settings(s, bad, 3), f"잘못된 설정 허용 {bad}")
+    assert spot.lobby_view({"mode": "tower", "cards": 35}, 3) == {"mode": "tower", "cards": 35, "each": 1, "center": 32, "errors": []}
+    assert spot.lobby_view({"mode": "well", "cards": 35}, 3) == {"mode": "well", "cards": 35, "each": 11, "center": 2, "errors": []}
+    assert spot.lobby_view({"mode": "well", "cards": 20}, 8)["each"] == 2 and spot.lobby_view({"mode": "well", "cards": 20}, 8)["center"] == 4
+    assert spot.lobby_view(s, 0)["errors"] and spot.lobby_view(s, 9)["errors"] and not spot.lobby_view(s, 1)["errors"]
+    expect_error(lambda: spot.create(players(9), spot.default_settings()), "9명 시작")
+    expect_error(lambda: spot.create(players(2), {"mode": "x", "cards": 35}), "없는 방식")
+
+    # ---- 시작 전: 카운트다운 동안 카드 가림
+    g, clock = spot_game(3, "tower", 35, seed=2)
+    a, b, c = g.order
+    v = g.view_for(a)
+    assert v["phase"] == "ready" and v["hidden"] and v["center"]["card"] is None and v["starts_in"] == spot.COUNTDOWN
+    expect_error(lambda: g.act(a, "claim", {"seq": 0, "sym": 0, "rt": 1}), "시작 전 누름")
+    assert [len(g.piles[p]) for p in g.order] == [1, 1, 1] and len(g.center) == 32
+    clock.t = g.start_at
+    v = g.view_for(a)                                    # 상태 요청만으로도 시작
+    assert v["phase"] == "play" and not v["hidden"] and set(v["center"]["card"]["s"]) == set(C[g.center_top()])
+    spot_check(g)
+    # ---- 잘못된 요청
+    expect_error(lambda: g.act(a, "claim", {"seq": 5, "sym": g.answer(a), "rt": 1}), "지난 화면")
+    expect_error(lambda: g.act(a, "claim", {"seq": 0, "sym": 57, "rt": 1}), "없는 그림")
+    expect_error(lambda: g.act(a, "claim", {"seq": 0, "sym": "x", "rt": 1}), "이상한 그림")
+    expect_error(lambda: g.act("zz", "claim", {"seq": 0, "sym": 0, "rt": 1}), "참가자 아님")
+    expect_error(lambda: g.act(a, "dance", {}), "없는 행동")
+    # ---- 틀리면 2초 쉬기 (맞는 그림도 못 누름)
+    spot_claim(g, a, ok=False)
+    assert g.stats[a]["wrong"] == 1 and g.view_for(a)["frozen_in"] == spot.FREEZE and g.view_for(b)["frozen_in"] is None
+    expect_error(lambda: spot_claim(g, a), "쉬는 중")
+    assert g.judge is None and g.seq == 0
+    # ---- 정답: 먼저 도착해도 반응 시간이 짧은 사람이 가져감
+    spot_claim(g, b, rt=1500)
+    assert g.judge and g.view_for(c)["judge"] == {"hits": [b]}
+    spot_claim(g, b, rt=100)                              # 같은 화면에서 또 눌러도 무시
+    assert g.judge["hits"][b]["rt"] == 1500
+    clock.t += 0.3
+    spot_claim(g, c, rt=1200)
+    assert g.judge and g.seq == 0                         # a가 아직 안 맞혀서 창이 열려 있음
+    mid, cs = g.center_top(), g.answer(c)
+    clock.t += spot.WINDOW
+    g.tick()
+    assert g.judge is None and g.seq == 1 and g.piles[c] == [g.piles[c][0], mid] and len(g.center) == 31
+    assert g.last["by"] == c and g.last["rt"] == 1200 and g.last["sym"] == cs and g.last["others"] == [{"pid": b, "rt": 1500}]
+    assert g.last["cards"][1]["id"] == mid and g.stats[c] == {"wins": 1, "wrong": 0, "best": 1200, "sum": 1200}
+    # 결과 보는 동안은 카드를 가리고 누를 수 없음
+    v = g.view_for(b)
+    assert v["hidden"] and v["center"]["card"] is None and v["pause_in"] == spot.PAUSE
+    expect_error(lambda: spot_claim(g, b), "결과 보는 중")
+    expect_error(lambda: g.act(b, "claim", {"seq": 0, "sym": 0, "rt": 1}), "지난 화면")
+    spot_after_pause(g, clock)
+    assert not g.view_for(b)["hidden"]
+    spot_check(g)
+    # ---- 모두 맞히면 기다리지 않고 바로 판정 · 반응 시간이 같으면 먼저 도착한 사람
+    spot_after_pause(g, clock)
+    clock.t = max(clock.t, g.frozen[a])
+    spot_claim(g, a, rt=900)
+    spot_claim(g, b, rt=900)
+    spot_claim(g, c, rt=2000)
+    assert g.judge is None and g.last["by"] == a and g.seq == 2
+    # ---- 반응 시간 범위
+    spot_after_pause(g, clock)
+    spot_claim(g, b, rt=-50)
+    assert g.judge["hits"][b]["rt"] == 0
+    spot_claim(g, c, rt=float("inf"))
+    assert g.judge["hits"][c]["rt"] == spot.MAX_RT
+    spot_claim(g, a, rt=10 ** 9)
+    assert g.last["by"] == b
+    # ---- 끝까지: 가운데 더미가 떨어지면 끝, 많이 모은 사람 승리
+    while g.phase == "play":
+        spot_after_pause(g, clock)
+        spot_claim(g, c, rt=500)
+        clock.t += spot.WINDOW
+        g.tick()
+    assert not g.center and g.winners == [c] and g.ranking[0] == {"pid": c, "cards": len(g.piles[c]), "place": 1}
+    assert "많이" in g.reason
+    expect_error(lambda: spot_claim(g, a), "끝난 뒤 누름")
+    spot_check(g)
+    # ---- 같은 장수면 공동 순위
+    g, clock = spot_game(2, "tower", 20, seed=3)
+    a, b = g.order
+    spot_start(g, clock)
+    while g.phase == "play":
+        spot_after_pause(g, clock)
+        p = a if len(g.piles[a]) <= len(g.piles[b]) else b
+        spot_claim(g, p)
+        clock.t += spot.WINDOW
+        g.tick()
+    assert len(g.piles[a]) == len(g.piles[b]) == 10 and sorted(g.winners) == sorted([a, b])
+    assert [r["place"] for r in g.ranking] == [1, 1]
+
+    # ---- 털어내기: 맞히면 내 카드를 가운데에, 먼저 다 털어내면 승리
+    g, clock = spot_game(2, "well", 20, seed=4)
+    a, b = g.order
+    assert len(g.piles[a]) == len(g.piles[b]) == 9 and len(g.center) == 2
+    spot_start(g, clock)
+    mine = g.top(b)
+    spot_claim(g, b)
+    clock.t += spot.WINDOW
+    g.tick()
+    assert g.center_top() == mine and len(g.piles[b]) == 8 and len(g.center) == 3
+    while g.phase == "play":
+        spot_after_pause(g, clock)
+        spot_claim(g, b)
+        clock.t += spot.WINDOW
+        g.tick()
+    assert g.piles[b] == [] and g.winners == [b] and g.ranking == [{"pid": b, "cards": 0, "place": 1},
+                                                                     {"pid": a, "cards": 9, "place": 2}]
+    assert "털어" in g.reason
+    spot_check(g)
+    # ---- 혼자 하기: 판정을 기다리지 않음
+    for mode in spot.MODES:
+        g, clock = spot_game(1, mode, 20, seed=5)
+        p = g.order[0]
+        spot_start(g, clock)
+        rounds = 0
+        while g.phase == "play":
+            spot_after_pause(g, clock)
+            spot_claim(g, p, rt=700)
+            assert g.judge is None
+            rounds += 1
+        assert rounds == 19 and g.winners == [p] and g.stats[p]["wins"] == 19
+    print("  [짝꿍 그림] 카드 57장(두 장마다 같은 그림 하나) · 설정 · 카운트다운 · 틀리면 쉬기 · 반응 시간 판정 · "
+          "결과 중 가림 · 바로 판정 · 모으기/털어내기 · 공동 순위 · 혼자 하기 확인")
+
+
+# ===========================================================================
 # 서버
 # ===========================================================================
 
@@ -1869,8 +2359,61 @@ def test_server_flow():
     assert room6.game.round == 2
     server.api_action({"room": code6, "pid": host6, "type": "abort"})
     assert room6.game is None
+
+    # --- 유령 탈출 방 (딱 2명) ---
+    res = server.api_create({"name": "유령1", "game": "ghost"})
+    code7, host7 = res["room"], res["pid"]
+    room7 = server.ROOMS[code7]
+    assert server.api_state(code7, host7)["lobby"]["errors"]                    # 혼자서는 시작 못 함
+    expect_error(lambda: server.api_action({"room": code7, "pid": host7, "type": "start"}), "1명 시작")
+    guest7 = server.api_join({"room": code7, "name": "유령2"})["pid"]
+    expect_error(lambda: server.api_join({"room": code7, "name": "유령3"}), "3명째 참가")
+    server.api_action({"room": code7, "pid": host7, "type": "start"})
+    g7 = room7.game
+    server.api_action({"room": code7, "pid": host7, "type": "setup", "goods": [0, 1, 2, 3]})
+    st = server.api_state(code7, guest7)["game"]
+    assert st["phase"] == "setup" and st["ready"] == {host7: True, guest7: False}
+    assert all("good" not in x for x in st["board"] if x["owner"] == host7)     # 상대 배치는 안 보임
+    server.api_action({"room": code7, "pid": guest7, "type": "setup", "goods": [4, 5, 6, 7]})
+    st = server.api_state(code7, host7)["game"]
+    assert st["phase"] == "play" and st["side"] == {host7: 0, guest7: 1}
+    mover = st["turn"]
+    frm, to = ([4, 1], [3, 1]) if mover == host7 else ([1, 1], [2, 1])
+    server.api_action({"room": code7, "pid": mover, "type": "move", "from": frm, "to": to})
+    assert g7.moves == 1 and server.api_state(code7, host7)["game"]["turn"] != mover
+    server.api_action({"room": code7, "pid": guest7, "type": "resign"})
+    st = server.api_state(code7, guest7)["game"]
+    assert st["phase"] == "end" and st["winner"] == host7 and all("good" in x for x in st["board"])
+
+    # --- 짝꿍 그림 방 ---
+    res = server.api_create({"name": "눈썰미", "game": "spot"})
+    code8, host8 = res["room"], res["pid"]
+    room8 = server.ROOMS[code8]
+    guest8 = server.api_join({"room": code8, "name": "매의눈"})["pid"]
+    assert server.api_state(code8, host8)["lobby"] == {"mode": "tower", "cards": 35, "each": 1, "center": 33, "errors": []}
+    server.api_action({"room": code8, "pid": host8, "type": "settings", "mode": "well", "cards": 20})
+    assert room8.settings == {"mode": "well", "cards": 20}
+    expect_error(lambda: server.api_action({"room": code8, "pid": guest8, "type": "settings", "cards": 57}), "방장 아닌데 설정")
+    server.api_action({"room": code8, "pid": host8, "type": "start"})
+    g8 = room8.game
+    clock = FakeClock()
+    clock.t = g8.start_at - 1
+    g8.clock = clock
+    st = server.api_state(code8, guest8)["game"]
+    assert st["phase"] == "ready" and st["hidden"] and st["piles"][guest8]["count"] == 9
+    clock.t = g8.start_at
+    st = server.api_state(code8, guest8)["game"]                  # 상태 요청만으로도 시작
+    assert st["phase"] == "play" and not st["hidden"]
+    ans = spot.common(st["piles"][guest8]["top"]["s"], st["center"]["card"]["s"])
+    server.api_action({"room": code8, "pid": guest8, "type": "claim", "seq": st["seq"], "sym": ans, "rt": 1800})
+    assert server.api_state(code8, host8)["game"]["judge"] == {"hits": [guest8]}
+    clock.t += spot.WINDOW
+    st = server.api_state(code8, host8)["game"]                   # 판정도 상태 요청 때 처리
+    assert st["last"]["by"] == guest8 and st["piles"][guest8]["count"] == 8 and st["hidden"]
+    server.api_action({"room": code8, "pid": host8, "type": "abort"})
+    assert room8.game is None
     print("  [서버] 게임 목록 · 방 생성(게임별) · 참가 · 설정 · 시작 · 재접속 · 진행 · 재시작 · 중단 · 그림 받기 · 시간 종료 · "
-          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 확인")
+          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 확인")
 
 
 if __name__ == "__main__":
@@ -1880,10 +2423,14 @@ if __name__ == "__main__":
     test_bell_rules()
     test_vault_rules()
     test_puzzle_rules()
+    test_ghost_rules()
+    test_spot_rules()
     test_server_flow()
     test_http_big_drawing()
     test_vault_all_setups()
     test_puzzle_all_setups()
+    test_ghost_all_setups()
+    test_spot_all_setups()
     test_bell_all_setups()
     test_relay_all_setups()
     test_cipher_all_setups()

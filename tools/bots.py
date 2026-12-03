@@ -3,7 +3,7 @@
 사용법:  python tools/bots.py 방코드 봇수 [--url http://127.0.0.1:8000] [--minutes 20]
 예)      python tools/bots.py ABCD 6
 지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher), 그림 릴레이(relay), 딱 다섯(bell), 비밀 금고(vault),
-          빈틈없이(puzzle)
+          빈틈없이(puzzle), 유령 탈출(ghost), 짝꿍 그림(spot)
 """
 import argparse
 import json
@@ -155,8 +155,47 @@ def play_puzzle(act, pid, g):
     act(type="solve", cells=puzzle.solve(P["board"], [p["id"] for p in P["pieces"]]), ms=int(g["elapsed"] * 1000))
 
 
+def play_ghost(act, pid, g):
+    """배치는 무작위. 착한 유령이 출구에 있으면 탈출, 아니면 가끔 잡고 대체로 앞으로 간다."""
+    if g["phase"] == "setup":
+        if not g["ready"][pid]:
+            act(type="setup", goods=random.sample(range(8), 4))
+        return
+    if g["phase"] != "play" or g["turn"] != pid or random.random() < 0.3:
+        return
+    mine = {(p["r"], p["c"]): p for p in g["board"] if p["owner"] == pid}
+    foes = {(p["r"], p["c"]) for p in g["board"] if p["owner"] != pid}
+    for cell in g["exits"][pid]:
+        if tuple(cell) in mine and mine[tuple(cell)]["good"]:
+            act(type="escape", at=cell)
+            return
+    fwd = -1 if g["side"][pid] == 0 else 1
+    moves = [((r, c), (r + dr, c + dc)) for (r, c) in mine for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1))
+             if 0 <= r + dr < 6 and 0 <= c + dc < 6 and (r + dr, c + dc) not in mine]
+    if not moves:
+        return
+    caps = [m for m in moves if m[1] in foes]
+    ahead = [m for m in moves if m[1][0] - m[0][0] == fwd]
+    pick = random.choice(caps if caps and random.random() < 0.5 else ahead if ahead and random.random() < 0.6 else moves)
+    act(type="move", **{"from": list(pick[0]), "to": list(pick[1])})
+
+
+def play_spot(act, pid, g):
+    """카드가 보이면 가끔씩 짝꿍 그림을 찾는다 (반응 시간은 1.2~4.5초쯤). 아주 가끔 틀림."""
+    if g["phase"] != "play" or g["hidden"] or g["frozen_in"] or not g["piles"][pid]["count"]:
+        return
+    if g["judge"] and pid in g["judge"]["hits"]:
+        return
+    mine, mid = g["piles"][pid]["top"]["s"], g["center"]["card"]["s"]
+    r = random.random()
+    if r < 0.03:
+        act(type="claim", seq=g["seq"], sym=random.choice([s for s in mine if s not in mid]), rt=900)
+    elif r < 0.25:
+        act(type="claim", seq=g["seq"], sym=next(s for s in mine if s in mid), rt=random.randint(1200, 4500))
+
+
 PLAYERS = {"traitors": play_traitors, "cipher": play_cipher, "relay": play_relay, "bell": play_bell,
-           "vault": play_vault, "puzzle": play_puzzle}
+           "vault": play_vault, "puzzle": play_puzzle, "ghost": play_ghost, "spot": play_spot}
 
 
 def main():
