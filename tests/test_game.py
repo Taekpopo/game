@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import server  # noqa: E402
 from games import GAMES, GameError  # noqa: E402
-from games import bell, casino, cipher, ghost, puzzle, relay, spot, vault  # noqa: E402
+from games import bell, bluff, casino, cipher, ghost, puzzle, relay, spot, vault  # noqa: E402
 from games.traitors import (EVIL, GOOD, MISSION_SIZES, OPTIONAL_ROLES, ROLE_INFO,  # noqa: E402
                             TEAM_COUNTS, Game, fails_needed, validate_setup)
 
@@ -2293,6 +2293,315 @@ def test_casino_rules():
 
 
 # ===========================================================================
+# 허풍 주사위
+# ===========================================================================
+
+BLUFF_GAMES = 2
+
+
+def bluff_game(n=3, dice=5, wild=True, exact=True, cliff=True, turn_time=0, seed=1):
+    clock = FakeClock()
+    g = bluff.create(players(n), {"dice": dice, "wild": wild, "exact": exact, "cliff": cliff, "turn_time": turn_time},
+                     rng=random.Random(seed), clock=clock)
+    return g, clock
+
+
+def bluff_order(g):
+    """지금 차례부터 돌아가는 순서대로 살아 있는 사람"""
+    out = [g.turn]
+    while len(out) < len(g.alive()):
+        out.append(g._next_alive(out[-1]))
+    return out
+
+
+def bluff_check(g):
+    assert all(0 <= g.count[p] <= g.start_dice for p in g.order)
+    assert sorted(g.out) == sorted(p for p in g.order if g.count[p] == 0) and len(set(g.out)) == len(g.out)
+    if g.phase == "bid":
+        assert set(g.dice) == set(g.alive()) and all(len(g.dice[p]) == g.count[p] for p in g.dice)
+        assert g.count[g.turn] > 0
+        assert g.wild == (g.rules["wild"] and g.cliff is None)
+    for viewer in g.order + ["zz"]:
+        v = g.view_for(viewer)
+        json.dumps(v)
+        assert v["mine"] == (g.dice.get(viewer) if viewer in g.order else None)
+        if g.phase == "bid":
+            assert v["result"] is None or v["result"]["round"] < g.round, "이번 라운드 주사위가 미리 보임"
+
+
+def play_bluff_game(n, dice, wild, exact, cliff, rng):
+    g, clock = bluff_game(n, dice, wild, exact, cliff, seed=rng.random())
+    steps = 0
+    cliffs = []
+    while g.phase != "end":
+        bluff_check(g)
+        steps += 1
+        assert steps < 20000, "게임이 끝나지 않음"
+        if g.phase == "reveal":
+            if rng.random() < 0.5:
+                clock.t = g.next_at
+                g.tick()
+            else:
+                g.act(g.order[0], "skip", {"is_host": True})
+            if g.cliff:
+                cliffs.append(g.cliff)
+                assert g.count[g.cliff] == 1 and g.turn == g.cliff
+            continue
+        p = g.turn
+        mins = g.mins(p)
+        opts = [(f, q) for f, q in mins.items() if q is not None]
+        if g.cliff is not None and g.bids and g.count[p] > 1:
+            assert [f for f, _ in opts] in ([], [g.bids[-1]["f"]]), "벼랑 끝 라운드에 눈을 바꿀 수 있음"
+        if not g.bids and g.wild:
+            assert mins[1] is None
+        bad = [f for f, q in mins.items() if q is None]
+        if bad and rng.random() < 0.2:
+            expect_error(lambda: g.act(p, "bid", {"q": 1, "f": bad[0]}), "부를 수 없는 눈")
+        low = [(f, q) for f, q in opts if q > 1]
+        if low and rng.random() < 0.2:
+            f, q = low[0]
+            expect_error(lambda: g.act(p, "bid", {"q": q - 1, "f": f}), "너무 낮게 부름")
+        total = g.total()
+        r = rng.random()
+        if g.bids and (not opts or r < 0.25):
+            last = g.bids[-1]
+            actual = bluff.count_face(g.dice, last["f"], g.wild)
+            g.act(p, "doubt", {})
+            res = g.result
+            assert res["actual"] == actual and res["loser"] == (p if actual >= last["q"] else last["pid"])
+            assert g.total() == total - 1
+        elif g.bids and exact and r < 0.32:
+            last = g.bids[-1]
+            actual = bluff.count_face(g.dice, last["f"], g.wild)
+            had = g.count[p]
+            g.act(p, "exact", {})
+            assert g.count[p] == (min(had + 1, g.start_dice) if actual == last["q"] else had - 1)
+        else:
+            if not exact and g.bids and r < 0.32:
+                expect_error(lambda: g.act(p, "exact", {}), "딱 맞아 꺼짐")
+            f, q = rng.choice(opts)
+            q = min(total, q + rng.choice([0, 0, 0, 1, 2]))
+            g.act(p, "bid", {"q": q, "f": f})
+            assert g.bids[-1] == {"pid": p, "q": q, "f": f} and g.turn == g._next_alive(p)
+            continue
+        res = g.result
+        base = res["loser"] if res["kind"] == "doubt" else res["caller"]
+        assert res["next"] == (base if g.count[base] > 0 else g._next_alive(base))
+        if res["cliff_next"]:
+            assert cliff and res["cliff_next"] == res["loser"] and g.count[res["loser"]] == 1
+    bluff_check(g)
+    assert len(cliffs) == len(set(cliffs)), "같은 사람이 벼랑 끝 라운드를 두 번 만듦"
+    assert g.alive() == [g.winner]
+    assert [x["pid"] for x in g.ranking] == [g.winner] + g.out[::-1]
+    assert [x["place"] for x in g.ranking] == list(range(1, n + 1))
+    return g
+
+
+def test_bluff_all_setups():
+    rng = random.Random(77)
+    count = 0
+    for n in range(2, 9):
+        for dice in bluff.DICE_OPTIONS:
+            for wild, exact, cliff in itertools.product((True, False), repeat=3):
+                for _ in range(BLUFF_GAMES):
+                    play_bluff_game(n, dice, wild, exact, cliff, rng)
+                    count += 1
+    print(f"  [허풍 주사위] 2~8명 × 주사위 3~5개 × 규칙 8가지, {count}게임 끝까지 진행 — 부르기 규칙 · 의심/딱 맞아 · "
+          "벼랑 끝 · 탈락 · 주사위 가림 · 순위 확인")
+
+
+def test_bluff_rules():
+    mr = bluff.min_raise
+    # ---- 더 높게 부르기: 1이 만능일 때
+    assert mr((3, 4), 5, True) == 3 and mr((3, 4), 4, True) == 4 and mr((3, 4), 2, True) == 4
+    assert mr((5, 4), 1, True) == 3 and mr((4, 6), 1, True) == 2 and mr((1, 3), 1, True) == 1   # 1로 바꾸면 절반(올림)
+    assert mr((2, 1), 1, True) == 3 and mr((2, 1), 6, True) == 5 and mr((3, 1), 2, True) == 7   # 1에서 돌아가면 두 배+1
+    # ---- 1이 만능이 아닐 때 (1은 가장 작은 눈)
+    assert mr((3, 4), 1, False) == 4 and mr((3, 1), 2, False) == 3 and mr((3, 6), 6, False) == 4
+    dice = {"a": [1, 3, 3], "b": [1, 1, 5], "c": [6]}
+    assert bluff.count_face(dice, 3, True) == 5 and bluff.count_face(dice, 3, False) == 2
+    assert bluff.count_face(dice, 1, True) == 3 and bluff.count_face(dice, 6, True) == 4
+    assert bluff.say(4, 3) == "3이 4개" and bluff.say(2, 5) == "5가 2개"
+    # ---- 설정
+    s = bluff.default_settings()
+    assert s == {"dice": 5, "wild": True, "exact": True, "cliff": True, "turn_time": 0}
+    bluff.update_settings(s, {"dice": "3", "wild": False, "exact": 0, "turn_time": 30}, 3)
+    assert s == {"dice": 3, "wild": False, "exact": False, "cliff": True, "turn_time": 30}
+    for bad in ({"dice": 6}, {"turn_time": 20}, {"dice": "x"}):
+        expect_error(lambda: bluff.update_settings(s, bad, 3), f"잘못된 설정 허용 {bad}")
+    assert bluff.lobby_view(s, 1)["errors"] and bluff.lobby_view(s, 9)["errors"] and not bluff.lobby_view(s, 8)["errors"]
+    expect_error(lambda: bluff.create(players(1), bluff.default_settings()), "1명 시작")
+    expect_error(lambda: bluff.create(players(9), bluff.default_settings()), "9명 시작")
+    expect_error(lambda: bluff.create(players(3), {"dice": 7}), "없는 주사위 수")
+
+    # ---- 부르기 · 차례 · 남의 주사위 가림
+    g, clock = bluff_game(3, seed=3)
+    a, b, c = bluff_order(g)
+    g.dice = {a: [1, 2, 2, 5, 6], b: [1, 3, 3, 3, 4], c: [2, 4, 5, 6, 6]}
+    v = g.view_for(b)
+    assert v["mine"] == [1, 3, 3, 3, 4] and v["bid"] is None and v["result"] is None and "dice" not in v
+    assert v["mins"] == {1: None, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1}                 # 첫 부르기는 1로 못 함
+    expect_error(lambda: g.act(b, "bid", {"q": 1, "f": 2}), "남의 차례")
+    expect_error(lambda: g.act(a, "doubt", {}), "부르기 전 의심")
+    expect_error(lambda: g.act(a, "exact", {}), "부르기 전 딱 맞아")
+    expect_error(lambda: g.act(a, "bid", {"q": 2, "f": 1}), "첫 부르기 1")
+    expect_error(lambda: g.act(a, "bid", {"q": 16, "f": 3}), "전체보다 많이")
+    expect_error(lambda: g.act(a, "bid", {"q": 0, "f": 3}), "0개")
+    expect_error(lambda: g.act(a, "bid", {"q": 2, "f": 7}), "없는 눈")
+    expect_error(lambda: g.act(a, "bid", {"q": "x", "f": 3}), "숫자 아님")
+    expect_error(lambda: g.act(a, "dance", {}), "없는 행동")
+    expect_error(lambda: g.act("zz", "bid", {"q": 2, "f": 3}), "참가자 아님")
+    g.act(a, "bid", {"q": 3, "f": 3})
+    assert g.turn == b and g.view_for(c)["bid"] == {"pid": a, "q": 3, "f": 3}
+    assert g.mins(b) == {1: 2, 2: 4, 3: 4, 4: 3, 5: 3, 6: 3}
+    expect_error(lambda: g.act(b, "bid", {"q": 3, "f": 2}), "같은 개수에 작은 눈")
+    expect_error(lambda: g.act(b, "bid", {"q": 1, "f": 1}), "1로 바꿀 때 절반 미만")
+    g.act(b, "bid", {"q": 2, "f": 1})
+    assert g.mins(c)[1] == 3 and g.mins(c)[4] == 5
+    expect_error(lambda: g.act(c, "bid", {"q": 4, "f": 4}), "1에서 돌아갈 때 두 배+1 미만")
+    g.act(c, "bid", {"q": 5, "f": 4})
+    # ---- 의심 성공: 4는 (1 포함) a 1 · b 2 · c 1 = 4개 < 5 → 부른 c가 잃음, c부터 다음 라운드
+    g.act(a, "doubt", {})
+    r = g.result
+    assert g.phase == "reveal" and r["actual"] == 4 and r["loser"] == c and g.count[c] == 4 and r["next"] == c
+    assert r["kind"] == "doubt" and r["caller"] == a and r["bidder"] == c and r["wild"] is True
+    v = g.view_for(b)
+    assert v["result"]["dice"][a] == [1, 2, 2, 5, 6] and v["next_in"] == bluff.REVEAL_SECS and v["mins"] is None
+    expect_error(lambda: g.act(b, "bid", {"q": 6, "f": 4}), "공개 중 부르기")
+    expect_error(lambda: g.act(b, "skip", {"is_host": False}), "방장 아닌데 건너뜀")
+    clock.t = g.next_at
+    g.tick()
+    assert g.phase == "bid" and g.round == 2 and g.turn == c and len(g.dice[c]) == 4 and g.bids == []
+    bluff_check(g)
+    # ---- 의심 실패: 3은 a 3 · b 1 · c 2 = 6개 ≥ 5 → 의심한 a가 잃음
+    g.dice = {a: [1, 2, 2, 3, 3], b: [3, 4, 5, 6, 6], c: [1, 1, 2, 2]}
+    g.act(c, "bid", {"q": 5, "f": 3})
+    g.act(a, "doubt", {})
+    assert g.result["actual"] == 6 and g.result["loser"] == a and g.count[a] == 4 and g.result["next"] == a
+    g.act(c, "skip", {"is_host": True})
+    # ---- 딱 맞아 성공: 줄어든 사람은 하나 되찾음
+    assert g.turn == a and g.count == {a: 4, b: 5, c: 4}
+    g.dice = {a: [2, 2, 2, 5], b: [2, 3, 4, 5, 6], c: [1, 6, 6, 6]}
+    g.act(a, "bid", {"q": 3, "f": 6})
+    g.act(b, "bid", {"q": 5, "f": 2})                    # 2는 a 3 · b 1 · c 1 = 정확히 5개
+    g.act(c, "exact", {})
+    r = g.result
+    assert r["kind"] == "exact" and r["ok"] and r["gainer"] == c and r["loser"] is None and g.count[c] == 5
+    assert r["next"] == c and "성공" in g.log[-1]
+    g.act(a, "skip", {"is_host": True})
+    # ---- 딱 맞아 성공해도 처음 개수보다 늘지 않음 / 틀리면 하나 잃음
+    g.dice = {a: [4, 4, 4, 4], b: [1, 2, 3, 5, 6], c: [2, 3, 3, 5, 6]}
+    g.act(c, "bid", {"q": 5, "f": 4})                    # 4는 a 4 · b 1 = 5개
+    g.act(a, "bid", {"q": 6, "f": 4})
+    g.act(b, "exact", {})                                # 6개가 아니라 5개 → 실패
+    assert g.result["ok"] is False and g.result["loser"] == b and g.count[b] == 4 and g.result["next"] == b
+    g.act(a, "skip", {"is_host": True})
+    g.dice = {a: [4, 4, 4, 4], b: [2, 2, 3, 5], c: [2, 3, 3, 5, 6]}
+    g.act(b, "bid", {"q": 3, "f": 3})                    # 3은 b 1 · c 2 = 3개
+    g.act(c, "exact", {})                                # c는 이미 5개
+    assert g.result["ok"] and g.result["gainer"] is None and g.count[c] == 5 and "그대로" in g.log[-1]
+
+    # ---- 벼랑 끝 라운드: 처음 1개가 되면 한 라운드 동안 1은 만능 아님 · 눈 바꾸기 금지 (1개인 사람만 가능)
+    g, clock = bluff_game(3, dice=3, seed=5)
+    a, b, c = bluff_order(g)
+    g.count[b] = 2
+    g.dice = {a: [2, 3, 4], b: [5, 5], c: [6, 6, 6]}
+    g.act(a, "bid", {"q": 1, "f": 2})
+    g.act(b, "bid", {"q": 4, "f": 5})                    # 5는 2개뿐
+    g.act(c, "doubt", {})
+    assert g.result["loser"] == b and g.count[b] == 1 and g.result["cliff_next"] == b and b in g.cliff_used
+    g.act(a, "skip", {"is_host": True})
+    v = g.view_for(c)
+    assert g.cliff == b and g.turn == b and v["cliff"] == b and v["wild"] is False and "벼랑 끝" in g.log[-1]
+    g.dice = {a: [1, 1, 4], b: [1], c: [2, 3, 6]}
+    assert g.mins(b)[1] == 1                             # 벼랑 끝에는 첫 부르기를 1로 해도 됨
+    g.act(b, "bid", {"q": 2, "f": 1})
+    assert [f for f, q in g.mins(c).items() if q] == [1] and g.mins(c)[1] == 3
+    expect_error(lambda: g.act(c, "bid", {"q": 3, "f": 2}), "벼랑 끝에 눈 바꾸기")
+    g.act(c, "bid", {"q": 3, "f": 1})
+    assert g.mins(b) == {1: 4, 2: 3, 3: 3, 4: 3, 5: 3, 6: 3}   # 1개 남은 b는 눈을 바꿀 수 있음
+    g.act(a, "doubt", {})                                # 1은 a 2 · b 1 = 3개 (만능 아님)
+    assert g.result["wild"] is False and g.result["actual"] == 3 and g.result["loser"] == a and g.count[a] == 2
+    assert g.result["cliff_next"] is None
+    g.act(a, "skip", {"is_host": True})
+    assert g.cliff is None and g.wild is True
+    # 같은 사람이 다시 1개가 되어도 벼랑 끝은 한 번뿐
+    g.count = {a: 2, b: 2, c: 3}
+    g.dice = {a: [5, 6], b: [2, 2], c: [3, 4, 4]}
+    g.turn = b
+    g.bids = []
+    g.act(b, "bid", {"q": 6, "f": 6})
+    g.act(c, "doubt", {})
+    assert g.count[b] == 1 and g.result["cliff_next"] is None
+    # 벼랑 끝 설정을 끄면 없음
+    g, clock = bluff_game(2, dice=3, cliff=False, seed=5)
+    p, q = bluff_order(g)
+    g.count[p] = 2
+    g.dice = {p: [2, 2], q: [3, 3, 3]}
+    g.act(p, "bid", {"q": 5, "f": 6})
+    g.act(q, "doubt", {})
+    assert g.count[p] == 1 and g.result["cliff_next"] is None
+    # 딱 맞아 설정을 끄면 못 외침
+    g, clock = bluff_game(3, exact=False, seed=4)
+    p = g.turn
+    g.act(p, "bid", {"q": 1, "f": 3})
+    expect_error(lambda: g.act(g.turn, "exact", {}), "딱 맞아 꺼짐")
+    # 1이 만능 아님 설정이면 첫 부르기를 1로 해도 되고 1은 따로 셈
+    g, clock = bluff_game(2, wild=False, seed=4)
+    p, q = bluff_order(g)
+    assert g.wild is False and g.mins(p)[1] == 1
+    g.dice = {p: [1, 1, 3, 3, 3], q: [1, 3, 4, 5, 6]}
+    g.act(p, "bid", {"q": 5, "f": 3})
+    g.act(q, "doubt", {})
+    assert g.result["actual"] == 4 and g.result["loser"] == p
+
+    # ---- 시간 초과: 첫 부르기는 내 주사위에 가장 많은 눈으로, 그다음부터는 의심
+    g, clock = bluff_game(3, turn_time=30, seed=6)
+    a = g.turn
+    assert g.view_for(a)["turn_left"] == 30
+    clock.t += 30
+    g.tick()
+    assert len(g.bids) == 1 and g.bids[0]["pid"] == a and "시간 초과" in g.log[-2]
+    f, q = g.bids[0]["f"], g.bids[0]["q"]
+    own = {x: sum(1 for d in g.dice[a] if d == x or (x != 1 and d == 1)) for x in range(2, 7)}
+    assert f != 1 and q == max(1, own[f]) and own[f] == max(own.values())
+    b = g.turn
+    clock.t += 30
+    g.tick()
+    assert g.phase == "reveal" and g.result["kind"] == "doubt" and g.result["caller"] == b
+
+    # ---- 탈락 · 시작하는 사람 · 끝 · 순위
+    g, clock = bluff_game(3, dice=3, seed=7)
+    a, b, c = bluff_order(g)
+    g.count = {a: 1, b: 1, c: 2}
+    g.cliff_used = {a, b, c}
+    g.dice = {a: [2], b: [3], c: [4, 4]}
+    g.act(a, "bid", {"q": 2, "f": 5})
+    g.act(b, "doubt", {})                                # a 탈락 → 다음 라운드는 a 다음 사람(b)부터
+    assert g.out == [a] and g.result["out"] == a and g.result["next"] == b and g.phase == "reveal"
+    g.act(c, "skip", {"is_host": True})
+    assert g.turn == b and a not in g.dice and g.view_for(a)["mine"] is None
+    expect_error(lambda: g.act(a, "bid", {"q": 1, "f": 2}), "탈락한 사람이 부름")
+    g.dice = {b: [6], c: [1, 2]}
+    g.act(b, "bid", {"q": 2, "f": 6})                    # 6은 b 1 · c 1(만능) = 2개
+    assert g.turn == c                                   # 탈락한 a는 건너뜀
+    g.act(c, "doubt", {})
+    assert g.count[c] == 1 and g.result["loser"] == c and g.result["next"] == c
+    g.act(c, "skip", {"is_host": True})
+    g.dice = {b: [6], c: [2]}
+    g.act(c, "bid", {"q": 2, "f": 2})
+    g.act(b, "doubt", {})
+    assert g.phase == "end" and g.winner == b and g.out == [a, c]
+    assert [(x["pid"], x["place"]) for x in g.ranking] == [(b, 1), (c, 2), (a, 3)] and "살아남" in g.reason
+    assert g.view_for(a)["result"]["dice"] == {b: [6], c: [2]}
+    expect_error(lambda: g.act(b, "skip", {"is_host": True}), "끝난 뒤 건너뜀")
+    expect_error(lambda: g.act(b, "bid", {"q": 1, "f": 2}), "끝난 뒤 부름")
+    print("  [허풍 주사위] 더 높게 부르기(1로 바꾸기 절반·1에서 두 배+1) · 개수 세기 · 설정 · 차례 · 주사위 가림 · "
+          "의심 성공/실패 · 딱 맞아(되찾기·한도·실패) · 벼랑 끝(한 번만·눈 고정·1개인 사람 예외) · 규칙 끄기 · "
+          "시간 초과 · 탈락·건너뛰기 · 순위 확인")
+
+
+# ===========================================================================
 # 서버
 # ===========================================================================
 
@@ -2654,8 +2963,40 @@ def test_server_flow():
     assert g9.round == 2 and g9.phase == "play"
     server.api_action({"room": code9, "pid": host9, "type": "abort"})
     assert room9.game is None
+
+    # --- 허풍 주사위 방 ---
+    res = server.api_create({"name": "허풍쟁이", "game": "bluff"})
+    code10, host10 = res["room"], res["pid"]
+    room10 = server.ROOMS[code10]
+    assert server.api_state(code10, host10)["lobby"]["errors"]                  # 혼자서는 시작 못 함
+    guest10 = server.api_join({"room": code10, "name": "의심왕"})["pid"]
+    assert server.api_state(code10, host10)["lobby"] == {"dice": 5, "wild": True, "exact": True, "cliff": True,
+                                                         "turn_time": 0, "errors": []}
+    server.api_action({"room": code10, "pid": host10, "type": "settings", "dice": 3, "exact": False})
+    assert room10.settings == {"dice": 3, "wild": True, "exact": False, "cliff": True, "turn_time": 0}
+    expect_error(lambda: server.api_action({"room": code10, "pid": guest10, "type": "settings", "dice": 4}), "방장 아닌데 설정")
+    server.api_action({"room": code10, "pid": host10, "type": "start"})
+    g10 = room10.game
+    for me, other in ((host10, guest10), (guest10, host10)):
+        st = server.api_state(code10, me)["game"]
+        assert st["phase"] == "bid" and st["mine"] == g10.dice[me] and len(st["mine"]) == 3
+        assert st["count"] == {host10: 3, guest10: 3} and st["result"] is None             # 상대 주사위는 안 옴
+    p10 = g10.turn
+    o10 = guest10 if p10 == host10 else host10
+    server.api_action({"room": code10, "pid": p10, "type": "bid", "q": 2, "f": 4})
+    st = server.api_state(code10, o10)["game"]
+    assert st["turn"] == o10 and st["bid"] == {"pid": p10, "q": 2, "f": 4} and st["mins"][4] == 3
+    expect_error(lambda: server.api_action({"room": code10, "pid": o10, "type": "exact"}), "딱 맞아 꺼진 방")
+    server.api_action({"room": code10, "pid": o10, "type": "doubt"})
+    st = server.api_state(code10, host10)["game"]
+    assert st["phase"] == "reveal" and set(st["result"]["dice"]) == {host10, guest10} and st["total"] == 5
+    expect_error(lambda: server.api_action({"room": code10, "pid": guest10, "type": "skip"}), "방장 아닌데 건너뜀")
+    server.api_action({"room": code10, "pid": host10, "type": "skip", "is_host": False})   # is_host는 서버가 정함
+    assert g10.round == 2 and g10.phase == "bid"
+    server.api_action({"room": code10, "pid": host10, "type": "abort"})
+    assert room10.game is None
     print("  [서버] 게임 목록 · 방 생성(게임별) · 참가 · 설정 · 시작 · 재접속 · 진행 · 재시작 · 중단 · 그림 받기 · 시간 종료 · "
-          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 · 카지노 확인")
+          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 · 카지노 · 허풍 확인")
 
 
 if __name__ == "__main__":
@@ -2668,6 +3009,7 @@ if __name__ == "__main__":
     test_ghost_rules()
     test_spot_rules()
     test_casino_rules()
+    test_bluff_rules()
     test_server_flow()
     test_http_big_drawing()
     test_vault_all_setups()
@@ -2675,6 +3017,7 @@ if __name__ == "__main__":
     test_ghost_all_setups()
     test_spot_all_setups()
     test_casino_all_setups()
+    test_bluff_all_setups()
     test_bell_all_setups()
     test_relay_all_setups()
     test_cipher_all_setups()

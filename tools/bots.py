@@ -3,7 +3,7 @@
 사용법:  python tools/bots.py 방코드 봇수 [--url http://127.0.0.1:8000] [--minutes 20]
 예)      python tools/bots.py ABCD 6
 지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher), 그림 릴레이(relay), 딱 다섯(bell), 비밀 금고(vault),
-          빈틈없이(puzzle), 유령 탈출(ghost), 짝꿍 그림(spot), 주사위 카지노(casino)
+          빈틈없이(puzzle), 유령 탈출(ghost), 짝꿍 그림(spot), 주사위 카지노(casino), 허풍 주사위(bluff)
 """
 import argparse
 import json
@@ -208,9 +208,38 @@ def play_casino(act, pid, g):
     act(type="place", v=v)
 
 
+def play_bluff(act, pid, g):
+    """내 주사위와 확률로 예상 개수를 계산해, 부른 게 예상보다 많으면 의심하고 아니면 가장 안전하게 올린다."""
+    if g["phase"] != "bid" or g["turn"] != pid or random.random() < 0.3:
+        return
+    mine, wild = g["mine"], g["wild"]
+    unknown = g["total"] - len(mine)
+
+    def expect(f):
+        own = sum(1 for d in mine if d == f or (wild and f != 1 and d == 1))
+        return own + unknown * (1 / 3 if wild and f != 1 else 1 / 6)
+
+    bid = g["bid"]
+    if bid:
+        e = expect(bid["f"])
+        if g["rules"]["exact"] and abs(e - bid["q"]) < 0.4 and random.random() < 0.15:
+            act(type="exact")
+            return
+        if bid["q"] > e + 0.5 + random.random():
+            act(type="doubt")
+            return
+    options = [(expect(int(f)) - q + random.random() * 0.8, int(f), q) for f, q in g["mins"].items() if q is not None]
+    if not options:
+        act(type="doubt")
+        return
+    _, f, q = max(options)
+    q = max(q, min(g["total"], int(expect(f) - 0.7 + random.random())))   # 최소로만 부르지 않고 예상 개수 근처까지
+    act(type="bid", q=q, f=f)
+
+
 PLAYERS = {"traitors": play_traitors, "cipher": play_cipher, "relay": play_relay, "bell": play_bell,
            "vault": play_vault, "puzzle": play_puzzle, "ghost": play_ghost, "spot": play_spot,
-           "casino": play_casino}
+           "casino": play_casino, "bluff": play_bluff}
 
 
 def main():
