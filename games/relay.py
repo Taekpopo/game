@@ -2,8 +2,9 @@
 
 규칙 요약
   - 모두 동시에 진행한다. 각자 자기 스케치북을 한 권씩 가진다.
-  - 1단계: 각자 추천 카드(영화·드라마·책·노래·속담 …) 중 하나를 골라 첫 장을 채운다.
-          '아무거나' 카드가 나오면 제시어를 직접 쓸 수 있다. '다른 제시어'는 한 게임에 3번까지.
+  - 게임 전에 방장이 제시어 분류(영화·드라마·책·노래·속담 …)를 여러 개 골라 둔다.
+  - 1단계: 각자 고른 분류에서 나온 제시어 카드 3장 중 하나를 골라 첫 장을 채운다. (다른 카드로 바꾸기 없음)
+          '아무거나' 카드가 나오면 제시어를 직접 쓸 수 있다. (방장이 끌 수 있음)
   - 그다음부터 스케치북이 한 칸씩 옆 사람에게 넘어가며
       그리기(바로 앞 장의 글을 보고 그림) ↔ 맞히기(바로 앞 장의 그림만 보고 무엇인지 적기)
     를 번갈아 한다. 그보다 앞 장은 볼 수 없다.
@@ -38,17 +39,27 @@ MAX_POINTS = 25000                  # 그림 하나의 최대 점 개수
 MAX_STROKES = 4000
 MAX_WORD = 30
 MAX_GUESS = 40
-SUGGEST = 4                         # 1단계에서 보여줄 추천 제시어 카드 수 (서로 다른 카테고리)
+SUGGEST = 3                         # 1단계에서 보여줄 제시어 카드 수 (분류가 3개 이상이면 서로 다른 분류)
 GRACE = 8                           # 시간이 끝난 뒤 자동 제출을 기다려 주는 초
 DRAW_TIMES = (0, 45, 60, 90, 120, 180)
 GUESS_TIMES = (0, 30, 45, 60, 90)
 PLAY_PHASES = ("word", "draw", "guess")
 
 WORDS = [(cat, w) for cat, ws in CATEGORIES.items() for w in ws]    # 제시어 목록은 relay_words.py
+CAT_NAMES = list(CATEGORIES)
 WILD = "아무거나"            # 이 카드가 나오면 제시어를 직접 쓸 수 있다
 WILD_CAT = "자유"
-WILD_CHANCE = 0.2            # 추천 카드 묶음에 '아무거나'가 들어갈 확률
-REROLLS = 3                  # 한 게임에서 '다른 제시어'를 누를 수 있는 횟수
+WILD_CHANCE = 0.2            # 카드 묶음에 '아무거나'가 들어갈 확률
+
+# 제시어가 정해질 때마다 부르는 함수 (서버가 Render 로그에 남기려고 넣어 둔다)
+#   on_words([{"word", "cat", "how": "pick" | "free" | "auto"}, ...])
+on_words = None
+
+
+def pick_cats(value):
+    """설정에 저장된 분류 목록을 정리 (모르는 이름은 빼고 원래 순서대로)"""
+    chosen = set(value) if isinstance(value, (list, tuple)) else set(CAT_NAMES)
+    return [c for c in CAT_NAMES if c in chosen]
 
 
 def chain_length(n):
@@ -107,11 +118,13 @@ def client_meta():
         "w": W, "h": H, "tools": TOOLS, "max_points": MAX_POINTS,
         "max_word": MAX_WORD, "max_guess": MAX_GUESS,
         "draw_times": DRAW_TIMES, "guess_times": GUESS_TIMES,
+        "cats": [{"name": c, "count": len(CATEGORIES[c])} for c in CAT_NAMES],
+        "suggest": SUGGEST, "wild_chance": WILD_CHANCE,
     }
 
 
 def default_settings():
-    return {"draw_time": 90, "guess_time": 0}
+    return {"draw_time": 90, "guess_time": 0, "cats": list(CAT_NAMES), "wild": True}
 
 
 def update_settings(settings, data, n):
@@ -124,25 +137,43 @@ def update_settings(settings, data, n):
             if value not in allowed:
                 raise GameError("고를 수 없는 시간입니다.")
             settings[key] = value
+    cats = pick_cats(settings.get("cats"))
+    if "cat" in data:                       # 분류 하나 켜고 끄기 (여러 개 고를 수 있음)
+        name = data["cat"]
+        if name not in CAT_NAMES:
+            raise GameError("없는 제시어 분류입니다.")
+        cats = [c for c in cats if c != name] if name in cats else pick_cats(cats + [name])
+    if "cats_all" in data:                  # 모두 고르기 / 모두 빼기
+        cats = list(CAT_NAMES) if data["cats_all"] is True else []
+    settings["cats"] = cats
+    if "wild" in data:
+        settings["wild"] = data["wild"] is True
+    settings.setdefault("wild", True)
     return settings
 
 
-def validate(n):
+def validate(n, settings=None):
     if n < INFO["min"]:
         return [f"최소 {INFO['min']}명이 필요합니다. (현재 {n}명)"]
     if n > INFO["max"]:
         return [f"최대 {INFO['max']}명까지 가능합니다."]
+    if settings is not None and not pick_cats(settings.get("cats")):
+        return ["제시어 분류를 하나 이상 골라 주세요."]
     return []
 
 
 def lobby_view(settings, n):
     m = max(INFO["min"], min(INFO["max"], n))
+    cats = pick_cats(settings.get("cats"))
     return {
         "draw_time": settings["draw_time"],
         "guess_time": settings["guess_time"],
+        "cats": cats,
+        "words": sum(len(CATEGORIES[c]) for c in cats),
+        "wild": settings.get("wild", True),
         "steps": chain_length(m),
         "even": m % 2 == 0,
-        "errors": validate(n),
+        "errors": validate(n, settings),
     }
 
 
@@ -166,7 +197,7 @@ class RelayGame:
         self.rng = rng or random.Random()
         self.clock = clock or time.time
         self.n = len(players)
-        errors = validate(self.n)
+        errors = validate(self.n, settings)
         if errors:
             raise GameError(errors[0])
         self.order = [p for p, _ in players]
@@ -175,12 +206,13 @@ class RelayGame:
         self.steps = chain_length(self.n)
         self.draw_time = int(settings.get("draw_time", 0))
         self.guess_time = int(settings.get("guess_time", 0))
+        self.cats = pick_cats(settings.get("cats"))
+        self.wild = settings.get("wild", True) is not False
         self.gid = secrets.token_hex(4)      # 게임마다 다른 값 (화면의 그림 캐시 구분용)
         self.chains = [[] for _ in self.order]
         self.ver = 0
         self.used = set()
         self.suggest = {p: self._pick_words() for p in self.order}
-        self.rerolls = {p: REROLLS for p in self.order}
         self.review = {"chain": 0, "step": 0, "all": False}
         self.log = []
         self.step = 0
@@ -188,6 +220,8 @@ class RelayGame:
         self.deadline = None
 
         self._log(f"게임 시작! {self.n}명 · 스케치북 {self.n}권 · 한 권에 {self.steps}장")
+        self._log("제시어 분류: " + (" · ".join(self.cats) if len(self.cats) < len(CAT_NAMES) else "전체")
+                  + (" + 아무거나" if self.wild else ""))
         if self.n % 2 == 0:
             self._log("인원이 짝수라서 제시어를 정한 사람이 자기 제시어를 먼저 그립니다.")
         self._begin(0)
@@ -200,20 +234,24 @@ class RelayGame:
         return self.clock()
 
     def _pick_words(self):
-        """서로 다른 카테고리에서 SUGGEST장. WILD_CHANCE 확률로 마지막 한 장은 '아무거나' 카드.
-        한 게임 안에서는 이미 보여준 단어를 다시 보여주지 않는다."""
+        """방장이 고른 분류에서 SUGGEST장. 분류가 SUGGEST개 이상이면 모두 다른 분류에서 뽑는다.
+        '아무거나'를 켜 두면 WILD_CHANCE 확률로 마지막 한 장이 '아무거나' 카드.
+        한 게임 안에서는 다른 사람에게 보여준 단어를 다시 보여주지 않는다. (고른 분류의 단어가 모자라면 예외)"""
         def free(cat):
             return [w for w in CATEGORIES[cat] if w not in self.used]
-        cats = [c for c in CATEGORIES if free(c)]
-        if len(cats) < SUGGEST:
-            self.used = {o["word"] for opts in getattr(self, "suggest", {}).values() for o in opts}
-            cats = [c for c in CATEGORIES if free(c)]
+        if sum(len(free(c)) for c in self.cats) < SUGGEST:
+            self.used = set()
+        cats = [c for c in self.cats if free(c)]
+        self.rng.shuffle(cats)
         picks = []
-        for cat in self.rng.sample(cats, SUGGEST):
-            w = self.rng.choice(free(cat))
-            self.used.add(w)
-            picks.append({"word": w, "cat": cat})
-        if self.rng.random() < WILD_CHANCE:
+        while len(picks) < SUGGEST:
+            for cat in cats:                  # 분류를 돌아가며 한 장씩 → 분류가 적으면 같은 분류가 또 나옴
+                left = free(cat)
+                if left and len(picks) < SUGGEST:
+                    w = self.rng.choice(left)
+                    self.used.add(w)
+                    picks.append({"word": w, "cat": cat})
+        if self.wild and self.rng.random() < WILD_CHANCE:
             picks[-1] = {"word": WILD, "cat": WILD_CAT, "wild": True}
         return picks
 
@@ -261,7 +299,22 @@ class RelayGame:
         what = {"word": "제시어 정하기", "draw": "그리기", "guess": "맞히기"}[self.phase]
         self._log(f"{s + 1}/{self.steps}단계: {what}" + (f" (제한 {lim}초)" if lim else ""))
 
+    def picked_words(self):
+        """정해진 제시어 목록 (스케치북 첫 장)"""
+        out = []
+        for chain in self.chains:
+            if chain:
+                e = chain[0]
+                how = "free" if e.get("free") else ("auto" if e.get("auto") else "pick")
+                out.append({"word": e["text"], "cat": e.get("cat"), "how": how})
+        return out
+
     def _advance(self):
+        if self.step == 0 and on_words:
+            try:
+                on_words(self.picked_words())     # 제시어가 모두 정해짐 → 서버가 기록
+            except Exception:
+                pass
         if self.step + 1 >= self.steps:
             self.phase = "end"
             self.deadline = None
@@ -316,15 +369,6 @@ class RelayGame:
         if self.deadline is not None and self._now() >= self.deadline:
             raise GameError("시간이 끝나서 고칠 수 없습니다.")
         self.chains[self.chain_of(pid)].pop()
-
-    def reroll(self, pid):
-        self._check_play(pid)
-        if self.phase != "word" or self.submitted(pid):
-            raise GameError("지금은 제시어를 바꿀 수 없습니다.")
-        if self.rerolls[pid] <= 0:
-            raise GameError(f"다른 제시어는 한 게임에 {REROLLS}번까지만 볼 수 있습니다.")
-        self.rerolls[pid] -= 1
-        self.suggest[pid] = self._pick_words()
 
     def force(self, pid, is_host):
         if not is_host:
@@ -388,8 +432,6 @@ class RelayGame:
             self.submit(pid, data, auto=bool(data.get("auto")))
         elif kind == "unsubmit":
             self.unsubmit(pid)
-        elif kind == "reroll":
-            self.reroll(pid)
         elif kind == "force":
             self.force(pid, is_host)
         elif kind == "rv_next":
@@ -447,7 +489,6 @@ class RelayGame:
         }
         if self.phase == "word":
             t["suggest"] = self.suggest[pid]
-            t["rerolls"] = self.rerolls[pid]
         return t
 
     def _review_view(self):
@@ -467,6 +508,7 @@ class RelayGame:
             "names": self.names,
             "draw_time": self.draw_time,
             "guess_time": self.guess_time,
+            "cats": self.cats,
             "log": self.log[-80:],
             "me": pid if pid in self.seat else None,
         }

@@ -13,6 +13,8 @@
   - 벼랑 끝 라운드(설정): 누군가 처음으로 주사위가 1개가 되면, 다음 한 라운드는 1이 만능이 아니고
     첫 부르기 뒤로는 눈을 바꿀 수 없다(개수만 올림). 주사위가 1개인 사람만 눈을 바꿀 수 있다.
   - 마지막까지 남은 한 명이 승리.
+  - 확률 도우미(설정): 켜면 화면에 '예상 약 몇 개'(내 주사위 + 남의 주사위 평균)를 보여 주고,
+    내 차례에 가장 안전해 보이는 부르기를 미리 골라 둔다. 끄면 계산 없이 감으로 한다.
 """
 import random
 import time
@@ -33,7 +35,7 @@ DICE_OPTIONS = (3, 4, 5)
 TURN_OPTIONS = (0, 30, 60)          # 차례 제한 시간(초). 0 = 없음
 REVEAL_SECS = 10.0                  # 공개 결과를 보여 주는 시간
 COLORS = ["#ff6b6b", "#4fa3ff", "#3ccf91", "#ffbf47", "#b48cff", "#ff9a4d", "#4dd8e0", "#ff7fc8"]
-FLAGS = ("wild", "exact", "cliff")  # 1은 만능 · 딱 맞아 · 벼랑 끝 라운드
+FLAGS = ("wild", "exact", "cliff", "hints")  # 1은 만능 · 딱 맞아 · 벼랑 끝 라운드 · 확률 도우미
 JOSA = {1: "이", 2: "가", 3: "이", 4: "가", 5: "가", 6: "이"}   # 일이 · 이가 · 삼이 · 사가 · 오가 · 육이
 
 
@@ -75,7 +77,7 @@ def client_meta():
 
 
 def default_settings():
-    return {"dice": 5, "wild": True, "exact": True, "cliff": True, "turn_time": 0}
+    return {"dice": 5, "wild": True, "exact": True, "cliff": True, "hints": True, "turn_time": 0}
 
 
 def update_settings(settings, data, n):
@@ -96,7 +98,8 @@ def update_settings(settings, data, n):
 
 def lobby_view(settings, n):
     return {"dice": settings["dice"], "wild": settings["wild"], "exact": settings["exact"],
-            "cliff": settings["cliff"], "turn_time": settings["turn_time"], "errors": validate(n)}
+            "cliff": settings["cliff"], "hints": settings.get("hints", True), "turn_time": settings["turn_time"],
+            "errors": validate(n)}
 
 
 def create(players, settings, rng=None, clock=None):
@@ -141,8 +144,8 @@ class BluffGame:
         self.reason = ""
         self.next_at = None
         self.pending = None               # 공개가 끝나면 시작할 (시작하는 사람, 벼랑 끝 사람)
-        rules = [name for key, name in (("wild", "1은 만능"), ("exact", "딱 맞아"), ("cliff", "벼랑 끝 라운드"))
-                 if self.rules[key]]
+        rules = [name for key, name in (("wild", "1은 만능"), ("exact", "딱 맞아"), ("cliff", "벼랑 끝 라운드"),
+                                        ("hints", "확률 도우미")) if self.rules[key]]
         self._log(f"게임 시작! {self.n}명 · 주사위 {self.start_dice}개씩" + "".join(f" · {r}" for r in rules))
         self._start_round(self.rng.choice(self.order), None)
 

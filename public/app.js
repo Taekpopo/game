@@ -12,7 +12,8 @@
  *   reset()                   (선택) 새 게임/새 방에 들어갈 때 화면 상태 초기화
  *   renderKey(S)              (선택) 이 값이 바뀔 때만 게임 화면을 다시 그림 (그림판·입력칸 유지용)
  *   afterRender(S, full)      (선택) 매 폴링마다 호출. 타이머·진행 상황처럼 자주 바뀌는 부분을 직접 갱신
- *   pollMs(S)                 (선택) 게임 중 서버 상태를 받아 올 간격(ms). 기본 1000. 순발력 게임용
+ *   pollMs(S)                 (선택) 바뀐 게 없을 때 서버가 기다려 주는 최대 시간(ms). 기본 1000.
+ *                             바뀐 내용은 이 값과 상관없이 곧바로 온다. 남은 시간 표시를 자주 고쳐야 하면 줄인다
  * 설정 바꾸기: <input data-set="키"> (체크박스면 checked 값) 또는 data-set="키" data-value="값"
  */
 
@@ -54,22 +55,45 @@ async function api(path, body) {
 
 async function act(type, extra = {}) {
   try {
-    await api('/api/action', { room: store.room, pid: store.pid, type, ...extra });
+    const res = await api('/api/action', { room: store.room, pid: store.pid, type, ...extra });
+    if (res.state) applyState(res.state);      // 서버가 바뀐 화면을 함께 보내 준다
+    poll();
   } catch (e) {
     toast(e.message);
+    await poll(true);
   }
-  await poll();
 }
 
-async function poll() {
+/** 받은 상태를 화면에 반영. 늦게 도착한 옛 상태(번호가 더 작음)는 버린다. */
+function applyState(st) {
+  if (!store.room || st.room !== store.room) return false;
+  if (S && S.room === st.room && typeof S.ver === 'number' && typeof st.ver === 'number' && st.ver < S.ver) return false;
+  S = st;
+  document.body.classList.remove('disconnected');
+  render();
+  return true;
+}
+
+/*
+ * 서버 상태 받아 오기. 내가 가진 상태 번호(ver)를 보내면, 서버는 무언가 바뀌는 즉시 답한다
+ * (바뀐 게 없으면 pollDelay()만큼 기다렸다가 답함). 답을 받으면 곧바로 다시 묻는다.
+ * now=true면 기다리지 않고 바로 받는다.
+ */
+async function poll(now) {
   const gen = ++pollGen;
   clearTimeout(pollTimer);
   if (!store.room) return;
+  const room = store.room;
+  const live = !now && S && S.room === room && typeof S.ver === 'number';
+  let url = `/api/state?room=${encodeURIComponent(room)}&pid=${encodeURIComponent(store.pid)}`;
+  if (live) url += `&ver=${S.ver}&wait=${pollDelay()}`;
+  let next;
   try {
-    S = await api(`/api/state?room=${encodeURIComponent(store.room)}&pid=${encodeURIComponent(store.pid)}`);
-    document.body.classList.remove('disconnected');
-    render();
+    const st = await api(url);
+    applyState(st);
+    next = typeof st.ver === 'number' ? 0 : pollDelay();   // 예전 서버면 원래처럼 쉬었다가 묻기
   } catch (e) {
+    if (gen !== pollGen || store.room !== room) return;     // 이미 방을 나왔거나 새로 묻는 중
     if (e.status === 404) {
       store.clear();
       S = null;
@@ -78,11 +102,12 @@ async function poll() {
       return;
     }
     document.body.classList.add('disconnected');
+    next = 1000;
   }
-  if (gen === pollGen) pollTimer = setTimeout(poll, pollDelay());
+  if (gen === pollGen) pollTimer = setTimeout(poll, next);
 }
 
-/** 다음 상태 요청까지 기다릴 시간. 게임 화면 모듈이 pollMs(S)를 주면 그 값을 쓴다. */
+/** 상태가 바뀌지 않을 때 서버가 기다려 주는 최대 시간. 게임 화면 모듈이 pollMs(S)를 주면 그 값을 쓴다. */
 function pollDelay() {
   const m = S && S.game && GAMES[S.game_type];
   return (m && m.pollMs && m.pollMs(S)) || 1000;
@@ -305,6 +330,8 @@ async function copyInvite() {
 }
 
 function leaveRoom() {
+  pollGen++;                    // 기다리던 상태 요청이 '방에 없음' 오류로 돌아와도 무시
+  clearTimeout(pollTimer);
   return api('/api/action', { room: store.room, pid: store.pid, type: 'leave' })
     .then(() => {
       pollGen++;
@@ -315,7 +342,7 @@ function leaveRoom() {
       history.replaceState(null, '', '/');
       render(true);
     })
-    .catch(err => toast(err.message));
+    .catch(err => { toast(err.message); poll(); });
 }
 
 const CORE_ACTIONS = {

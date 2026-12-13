@@ -13,10 +13,12 @@ import secrets
 import socket
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from games import GAME_MODULES, GAMES, GameError
+from games import relay
 
 PUBLIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "public")
 ONLINE_TIMEOUT = 6        # 초. 이 시간 동안 응답이 없으면 오프라인 표시
@@ -24,8 +26,11 @@ ROOM_TTL = 3 * 60 * 60    # 3시간 동안 아무도 없으면 방 삭제
 MAX_NAME = 12
 MAX_CHAT = 200
 MAX_BODY = 1024 * 1024    # 요청 최대 크기 (그림 데이터 때문에 넉넉하게)
+MAX_WAIT = 5.0            # 상태 요청이 '바뀔 때까지' 기다리는 최대 시간 (초)
+TICK_EVERY = 0.05         # 제한 시간이 있는 게임을 확인하는 간격 (초)
 
 LOCK = threading.RLock()
+CHANGED = threading.Condition(LOCK)   # 방 상태가 바뀌면 기다리던 상태 요청을 깨운다
 ROOMS = {}
 
 
@@ -42,6 +47,8 @@ class Room:
         self.chat = []
         self.chat_seq = 0
         self.touched = time.time()
+        self.ver = 0            # 상태가 바뀔 때마다 1씩 증가 (기다리는 상태 요청을 깨우는 기준)
+        self.sig = None         # 시간 처리(tick)로 바뀐 것을 알아채기 위한 마지막 화면 요약
 
     @property
     def max_players(self):
@@ -185,13 +192,90 @@ def tick(room):
         fn()
 
 
-def api_state(room_code, pid):
+# ---------------------------------------------------------------------------
+# 바뀐 상태를 바로 알려 주기
+#   화면은 '내가 가진 상태 번호(ver)'를 보내고, 서버는 방 상태가 바뀔 때까지 잠깐 기다렸다가 답한다.
+#   그래서 누가 카드를 뒤집으면 기다리던 모두에게 곧바로 새 화면이 간다.
+# ---------------------------------------------------------------------------
+
+def ticking(room):
+    """시간이 지나면 저절로 바뀌는 게임이 진행 중인지"""
+    return room.in_progress() and getattr(room.game, "tick", None) is not None
+
+
+def strip_floats(x):
+    """남은 시간처럼 매 순간 바뀌는 소수 값을 빼고 비교한다."""
+    if isinstance(x, float):
+        return None
+    if isinstance(x, dict):
+        return {k: strip_floats(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [strip_floats(v) for v in x]
+    return x
+
+
+def signature(room):
+    if not ticking(room) or not room.players:
+        return None
+    try:
+        view = room.game.view_for(room.players[0]["id"])
+        return json.dumps(strip_floats(view), ensure_ascii=False, sort_keys=True, default=str)
+    except Exception:
+        return None
+
+
+def bump(room):
+    """방 상태가 바뀌었다: 번호를 올리고 기다리던 요청을 깨운다. (LOCK 안에서 호출)"""
+    room.ver += 1
+    room.sig = signature(room)
+    CHANGED.notify_all()
+
+
+def tick_all():
+    """제한 시간 처리(자동 뒤집기·판정·시간 종료 등)를 요청이 없어도 바로바로 한다."""
+    for room in list(ROOMS.values()):
+        if not ticking(room) or not any(room.online(p) for p in room.players):
+            continue
+        tick(room)
+        sig = signature(room)
+        if sig != room.sig:
+            room.sig = sig
+            room.ver += 1
+            CHANGED.notify_all()
+
+
+def tick_loop():
+    while True:
+        time.sleep(TICK_EVERY)
+        try:
+            with LOCK:
+                tick_all()
+        except Exception:
+            traceback.print_exc()
+
+
+def api_state(room_code, pid, since=None, wait=0.0):
+    """since(상태 번호)를 주면 방 상태가 바뀌거나 wait초가 지날 때까지 기다렸다가 답한다.
+    (기다리는 동안 LOCK을 놓으므로 LOCK을 잡은 채로 불러야 한다)"""
     room = get_room(room_code)
     p = get_member(room, pid)
     p["seen"] = time.time()
+    if since is not None and wait > 0:
+        end = time.time() + min(wait, MAX_WAIT)
+        while room.ver == since:
+            left = end - time.time()
+            if left <= 0:
+                break
+            CHANGED.wait(left)
+            if ROOMS.get(room.code) is not room:
+                raise GameError("방을 찾을 수 없습니다. 코드를 확인해 주세요.")
+            p = get_member(room, pid)           # 기다리는 동안 내보내졌으면 오류
+    p["seen"] = time.time()
     room.touched = time.time()
     tick(room)
-    return room.view_for(pid)
+    out = room.view_for(pid)
+    out["ver"] = room.ver
+    return out
 
 
 def api_blob(room_code, pid, ref):
@@ -331,9 +415,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/api/state":
             q = parse_qs(url.query)
+            since = q.get("ver", [""])[0]
+            since = int(since) if since.isdigit() else None
+            try:
+                wait = max(0.0, float(q.get("wait", ["0"])[0]) / 1000)
+            except ValueError:
+                wait = 0.0
             try:
                 with LOCK:
-                    out = api_state(q.get("room", [""])[0], q.get("pid", [""])[0])
+                    out = api_state(q.get("room", [""])[0], q.get("pid", [""])[0], since, wait)
                 self.send_json(out)
             except GameError as e:
                 self.send_json({"error": str(e)}, 404)
@@ -370,6 +460,17 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with LOCK:
                 out = fn(data)
+                room = ROOMS.get(str(out.get("room") or data.get("room") or "").upper().strip())
+                if room:
+                    bump(room)
+                    pid = data.get("pid")
+                    if url.path == "/api/action" and room.player(pid):
+                        # 행동한 사람은 다시 묻지 않아도 바뀐 화면을 바로 받는다
+                        state = room.view_for(pid)
+                        state["ver"] = room.ver
+                        out = dict(out, state=state)
+                else:
+                    CHANGED.notify_all()            # 방이 없어졌으면 기다리던 요청도 깨워서 알려 준다
             self.send_json(out)
         except GameError as e:
             self.send_json({"error": str(e)}, 400)
@@ -394,6 +495,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def log_relay_words(words):
+    """그림 릴레이에서 정해진 제시어를 한 줄씩 로그로 남긴다.
+    Render 대시보드 → Logs 에서 '[제시어]'로 검색하면 지금까지 고른 제시어가 모두 나온다."""
+    how = {"pick": "", "free": " (직접 입력)", "auto": " (자동 선택)"}
+    for w in words:
+        cat = "아무거나" if w["how"] == "free" else (w["cat"] or "-")
+        print(f"[제시어] {cat} | {w['word']}{how.get(w['how'], '')}", flush=True)
+
+
 def lan_ip():
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -413,6 +523,8 @@ def main():
     mimetypes.add_type("application/javascript", ".js")
     mimetypes.add_type("text/css", ".css")
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
+    threading.Thread(target=tick_loop, daemon=True).start()
+    relay.on_words = log_relay_words
     print(f"보드게임 서버 실행 중: http://localhost:{args.port}", flush=True)
     ip = lan_ip()
     if args.host == "0.0.0.0" and ip:

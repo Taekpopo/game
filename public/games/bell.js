@@ -101,8 +101,8 @@
     return !!(g && g.phase === 'play' && g.turn === S.you);
   }
 
-  function pollMs(S) {
-    return S.game.phase === 'play' ? 300 : 1000;   // 순발력 게임이라 자주 받아 온다
+  function pollMs() {
+    return 1000;   // 뒤집기·종·판정은 서버가 바뀌는 즉시 보내 준다. 남은 시간은 내 시계로 센다
   }
 
   function renderKey(S) {

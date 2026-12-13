@@ -219,8 +219,9 @@
     return `
     <ol class="howto">
       <li>모두 <b>동시에</b> 진행합니다. 각자 자기 <b>스케치북</b>을 한 권씩 가지고 시작해요.</li>
-      <li><b>1단계:</b> 영화·드라마·책·노래·속담·엉뚱한 장면 등 서로 다른 카테고리의 <b>제시어 카드 4장</b> 중 하나를 골라 내 스케치북의 첫 장을 채웁니다.
-        <b>아무거나</b> 카드가 나오면 원하는 제시어를 직접 쓸 수 있어요. 다른 카드 보기는 한 게임에 3번까지.</li>
+      <li>게임 전에 방장이 <b>제시어 분류</b>(영화·애니·게임·동물·음식·스포츠·동작·속담·엉뚱한 장면 … 19가지, 2천 개가 넘는 제시어)를 여러 개 골라 둡니다.</li>
+      <li><b>1단계:</b> 고른 분류에서 나온 <b>제시어 카드 3장</b> 중 하나를 꼭 골라 내 스케치북의 첫 장을 채웁니다. 다른 카드로 바꿀 수는 없어요.
+        <b>아무거나</b> 카드가 나오면 원하는 제시어를 직접 쓸 수 있어요.</li>
       <li>그다음부터 스케치북이 <b>옆 사람에게 한 칸씩</b> 넘어갑니다. 받은 스케치북의 <b>바로 앞 장만</b> 보고,
         글이면 <b>그림으로 그리고</b>, 그림이면 <b>무엇인지 적습니다</b>. 그보다 앞 장은 볼 수 없어요.</li>
       <li>그림은 <b>검은 펜 하나</b>로 간단히 스케치합니다. (가는 펜 · 굵은 펜 · 지우개) 글자나 숫자는 쓰지 마세요.</li>
@@ -234,15 +235,35 @@
   function renderSettings(S, host) {
     const lb = S.lobby, m = meta();
     const opts = (list, cur) => list.map(v => `<option value="${v}" ${v === cur ? 'selected' : ''}>${v ? v + '초' : '제한 없음'}</option>`).join('');
+    const dis = host ? '' : 'disabled';
+    const cats = lb.cats || [];
+    const catRows = m.cats.map(c => {
+      const on = cats.includes(c.name);
+      return `<label class="rl-catopt ${on ? 'on' : ''} ${host ? '' : 'dis'}">
+        <input type="checkbox" data-set="cat" data-value="${esc(c.name)}" ${on ? 'checked' : ''} ${dis}>
+        <span>${esc(c.name)}</span><small>${c.count}</small></label>`;
+    }).join('');
     return `
       <div class="rl-set">
         <label><span>그리기 제한 시간</span>
-          <select data-set="draw_time" ${host ? '' : 'disabled'}>${opts(m.draw_times, lb.draw_time)}</select></label>
+          <select data-set="draw_time" ${dis}>${opts(m.draw_times, lb.draw_time)}</select></label>
         <label><span>맞히기 제한 시간</span>
-          <select data-set="guess_time" ${host ? '' : 'disabled'}>${opts(m.guess_times, lb.guess_time)}</select></label>
+          <select data-set="guess_time" ${dis}>${opts(m.guess_times, lb.guess_time)}</select></label>
       </div>
       <p class="hint">시간이 다 되면 그리던 그림·쓰던 답이 그대로 자동으로 제출됩니다.
-        지금 인원이면 스케치북 한 권이 <b>${lb.steps}장</b>입니다.${lb.even ? ' (짝수 인원이라 제시어를 정한 사람이 자기 제시어를 먼저 그립니다)' : ''}</p>`;
+        지금 인원이면 스케치북 한 권이 <b>${lb.steps}장</b>입니다.${lb.even ? ' (짝수 인원이라 제시어를 정한 사람이 자기 제시어를 먼저 그립니다)' : ''}</p>
+      <div class="rl-cathead">
+        <h3>제시어 분류 <span class="hint">(여러 개 고를 수 있어요 · ${cats.length}개, 제시어 ${lb.words}개)</span></h3>
+        ${host ? `<span class="rl-catbtns">
+          <button class="mini ghost" data-act="rl-cats-all" ${cats.length === m.cats.length ? 'disabled' : ''}>모두 고르기</button>
+          <button class="mini ghost" data-act="rl-cats-none" ${cats.length ? '' : 'disabled'}>모두 빼기</button></span>` : ''}
+      </div>
+      <div class="rl-catpick">${catRows}</div>
+      <label class="rl-catopt wildopt ${lb.wild ? 'on' : ''} ${host ? '' : 'dis'}">
+        <input type="checkbox" data-set="wild" ${lb.wild ? 'checked' : ''} ${dis}>
+        <span>✍️ 아무거나 카드</span><small>가끔 나오면 제시어를 직접 써요</small></label>
+      <p class="hint">각자 고른 분류에서 나온 카드 <b>${m.suggest}장</b> 중 하나를 꼭 골라야 해요. (다른 카드로 바꾸기 없음)
+        분류를 ${m.suggest}개 이상 고르면 카드 3장이 모두 다른 분류에서 나와요.</p>`;
   }
 
   function myTurn(S) {
@@ -292,10 +313,7 @@
           ${open ? `<div class="row rl-write">
             <input id="rl-text" maxlength="${meta().max_word}" placeholder="그리고 싶은 제시어를 직접 써 주세요" value="${esc(local.text)}" autocomplete="off">
             <button class="primary" data-act="rl-send">정하기</button>
-          </div>` : ''}
-          <div class="actions">
-            <button class="ghost mini" data-act="rl-reroll" ${t.rerolls ? '' : 'disabled'}>↻ 다른 제시어 보기 (${t.rerolls}번 남음)</button>
-          </div>`;
+          </div>` : ''}`;
       } else {
         title = '제시어를 정했어요';
         sub = `내 제시어: <b class="rl-quote">${esc(t.mine.text)}</b> <span class="rl-cat">${esc(t.mine.cat || '')}</span>
@@ -768,7 +786,8 @@
         const inp = document.getElementById('rl-text');
         if (inp) inp.focus();
       },
-      'rl-reroll': () => act('reroll'),
+      'rl-cats-all': () => act('settings', { cats_all: true }),
+      'rl-cats-none': () => act('settings', { cats_all: false }),
       'rl-send': () => send(false),
       'rl-edit': () => edit(),
       'rl-tool': b => { pad.tool = Number(b.dataset.tool); syncTools(); },

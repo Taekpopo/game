@@ -3,7 +3,8 @@
 사용법:  python tools/bots.py 방코드 봇수 [--url http://127.0.0.1:8000] [--minutes 20]
 예)      python tools/bots.py ABCD 6
 지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher), 그림 릴레이(relay), 딱 다섯(bell), 비밀 금고(vault),
-          빈틈없이(puzzle), 유령 탈출(ghost), 짝꿍 그림(spot), 주사위 카지노(casino), 허풍 주사위(bluff)
+          빈틈없이(puzzle), 유령 탈출(ghost), 짝꿍 그림(spot), 주사위 카지노(casino), 허풍 주사위(bluff),
+          개미굴 스파이(tunnel), 뜨거운 감자(potato)
 """
 import argparse
 import json
@@ -237,9 +238,80 @@ def play_bluff(act, pid, g):
     act(type="bid", q=q, f=f)
 
 
+def play_tunnel(act, pid, g):
+    """일개미는 목표 쪽으로 굴을 잇고 다친 곳을 치료, 스파이는 막힌 굴·다침·무너뜨리기로 방해.
+    카드를 낸 뒤에는 대부분 바로 '카드 뽑기'를 누르지만 가끔 깜빡한다."""
+    if g["phase"] != "play":
+        return
+    if g["draw_wait"] == pid:
+        if random.random() < 0.85:
+            act(type="draw")
+        return
+    if g["turn"] != pid or random.random() < 0.3:
+        return
+    hand, spy, broken = g["hand"], g["role"] == "spy", g["broken"][pid]
+    others = [p for p in g["order"] if p != pid]
+
+    def dist(x, y):
+        return min(abs(8 - x) + abs(gy - y) for gy in (-2, 0, 2))
+
+    def done(res):
+        if g["draw_button"] and g["deck"] and random.random() < 0.85 and "error" not in res:
+            act(type="draw")
+
+    for c in hand:                                   # 다친 곳 치료 (스파이는 가끔만)
+        if c["type"] == "fix" and (not spy or random.random() < 0.3):
+            for p in [pid] + random.sample(others, len(others)):
+                t = next((t for t in c["tools"] if t in g["broken"][p]), None)
+                if t and (p == pid or not spy):
+                    return done(act(type="play", card=c["id"], target=p, tool=t))
+    choices = []
+    for c in hand:
+        if c["type"] != "path":
+            continue
+        for x, y, r in g["spots"].get(str(c["id"]), []):
+            d = dist(x, y)
+            if spy:
+                score = (5 if c["dead"] else 0) - d + random.random() * 2
+            else:
+                score = (-20 if c["dead"] else 0) - d + random.random() * 1.5
+            choices.append((score, c["id"], x, y, r))
+    if choices and not broken and (not spy or random.random() < 0.7):
+        _, cid, x, y, r = max(choices)
+        return done(act(type="play", card=cid, x=x, y=y, rot=r))
+    for c in hand:
+        if c["type"] == "break" and random.random() < (0.8 if spy else 0.3):
+            ts = [p for p in others if c["tool"] not in g["broken"][p]]
+            if ts:
+                return done(act(type="play", card=c["id"], target=random.choice(ts)))
+        if c["type"] == "scout" and not spy:
+            hidden = [b["goal"] for b in g["board"] if b["kind"] == "goal" and b.get("hidden")
+                      and str(b["goal"]) not in g["peeks"]]
+            if hidden:
+                return done(act(type="play", card=c["id"], goal=random.choice(hidden)))
+        if c["type"] == "cavein" and spy:
+            near = [b for b in g["board"] if b["kind"] == "path" and not b["dead"] and b["x"] >= 4]
+            if near:
+                b = random.choice(near)
+                return done(act(type="play", card=c["id"], x=b["x"], y=b["y"]))
+    done(act(type="discard", card=random.choice(hand)["id"]))
+
+
+def play_potato(act, pid, g):
+    """감자 위 얼음이 감자 숫자의 1/3을 넘거나, 내 감자와 이어지면 가져간다."""
+    if g["phase"] != "play" or g["turn"] != pid or random.random() < 0.3:
+        return
+    chips, card, pot = g["chips"][pid], g["card"], g["pot"]
+    joins = any(abs(card - c) == 1 for c in g["cards"][pid])
+    take = chips == 0 or pot * 3 >= card or (joins and pot >= 1) or (joins and card - pot < 12)
+    if random.random() < 0.08:
+        take = not take or chips == 0
+    act(type="take" if take else "pass")
+
+
 PLAYERS = {"traitors": play_traitors, "cipher": play_cipher, "relay": play_relay, "bell": play_bell,
            "vault": play_vault, "puzzle": play_puzzle, "ghost": play_ghost, "spot": play_spot,
-           "casino": play_casino, "bluff": play_bluff}
+           "casino": play_casino, "bluff": play_bluff, "tunnel": play_tunnel, "potato": play_potato}
 
 
 def main():

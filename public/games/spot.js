@@ -45,7 +45,7 @@
     return !!(g && g.phase === 'play' && g.me && g.piles[S.you].count && !g.hidden);
   }
 
-  function pollMs(S) { return S.game.phase === 'end' ? 1000 : 300; }
+  function pollMs() { return 1000; }   // 바뀐 내용은 서버가 즉시 보내 준다. 남은 시간은 내 시계로 센다
 
   function renderKey(S) {
     const g = S.game;

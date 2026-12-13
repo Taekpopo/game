@@ -3,14 +3,19 @@
 실행:  python tests/test_game.py
   - 궤도의 배신자: 5~10명 × 가능한 모든 역할 조합 × 스캐너 on/off
   - 숫자 암호:    2~4명 × 조커 on/off
-  - 그림 릴레이:  3~12명 × 제한 시간 on/off (+ 실제 HTTP로 큰 그림 주고받기)
+  - 그림 릴레이:  3~12명 × 제한 시간 on/off × 제시어 분류 무작위 (+ 실제 HTTP로 큰 그림 주고받기)
   - 딱 다섯:      2~8명 × 자동 뒤집기 on/off × 게임 시간 on/off
   - 비밀 금고:    난이도 3가지 × 감지기 4~6개 × 1~8명 (후보를 직접 좁혀 가며 푸는 가상 플레이어)
   - 빈틈없이:     난이도 3가지 × 1~8명 × 제한 시간 있음/없음 (퍼즐을 실제로 풀어서 제출)
   - 유령 탈출:    무작위 배치·이동으로 600게임 (잡기·탈출·정보 공개 범위)
   - 짝꿍 그림:    모으기/털어내기 × 카드 수 3가지 × 1~8명 (정답·오답·반응 시간 판정)
+  - 개미굴 스파이: 3~10명 × 뽑기 버튼 규칙 on/off × 1~3라운드 (굴 잇기·다침·정찰·무너뜨리기·뽑기 놓침)
+  - 뜨거운 감자:  2~7명 × 빼는 감자 수 × 얼음 숨기기 on/off
 무작위 게임을 끝까지 돌리며 규칙과 정보 공개 범위를 검증한다.
 """
+import collections
+import contextlib
+import io
 import itertools
 import json
 import os
@@ -24,7 +29,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import server  # noqa: E402
 from games import GAMES, GameError  # noqa: E402
-from games import bell, bluff, casino, cipher, ghost, puzzle, relay, spot, vault  # noqa: E402
+from games import bell, bluff, casino, cipher, ghost, potato, puzzle, relay, spot, tunnel, vault  # noqa: E402
 from games.traitors import (EVIL, GOOD, MISSION_SIZES, OPTIONAL_ROLES, ROLE_INFO,  # noqa: E402
                             TEAM_COUNTS, Game, fails_needed, validate_setup)
 
@@ -465,10 +470,15 @@ def relay_check_step(g):
         chains.append(t["chain"])
         assert g.performer(t["chain"], s) == p
         if s == 0:
-            assert t["prev"] is None and len(t["suggest"]) == relay.SUGGEST
-            cats = [o["cat"] for o in t["suggest"]]
-            assert len(set(cats)) == len(cats), "추천 카드는 서로 다른 카테고리"
-            assert sum(1 for o in t["suggest"] if o.get("wild")) <= 1
+            assert t["prev"] is None and len(t["suggest"]) == relay.SUGGEST == 3
+            assert "rerolls" not in t, "제시어 바꾸기가 남아 있음"
+            cats = [o["cat"] for o in t["suggest"] if not o.get("wild")]
+            assert all(c in g.cats for c in cats), "고르지 않은 분류의 카드가 나옴"
+            if len(g.cats) >= relay.SUGGEST:
+                assert len(set(cats)) == len(cats), "분류가 3개 이상인데 같은 분류 카드가 나옴"
+            words = [o["word"] for o in t["suggest"]]
+            assert len(set(words)) == len(words), "한 묶음에 같은 단어"
+            assert sum(1 for o in t["suggest"] if o.get("wild")) <= (1 if g.wild else 0)
             assert t["suggest"][0].get("wild") is None, "'아무거나'만 있는 묶음이 생김"
         else:
             prev = g.chains[t["chain"]][s - 1]
@@ -542,6 +552,8 @@ def relay_run_review(g, rng):
 def play_relay(n, rng, timed):
     clock = FakeClock()
     settings = {"draw_time": 60, "guess_time": 30} if timed else {"draw_time": 0, "guess_time": 0}
+    settings["cats"] = rng.sample(relay.CAT_NAMES, rng.randint(1, len(relay.CAT_NAMES)))
+    settings["wild"] = rng.random() < 0.7
     g = relay.create(players(n), settings, rng=rng, clock=clock)
     host = g.order[0]
     assert g.steps == relay.chain_length(n) and g.steps % 2 == 1 and g.steps >= n
@@ -550,13 +562,7 @@ def play_relay(n, rng, timed):
         s = g.step
         relay_check_step(g)
         if g.phase == "word":
-            for p in g.order:
-                while g.rerolls[p] and rng.random() < 0.3:
-                    old = {o["word"] for o in g.suggest[p]}
-                    g.act(p, "reroll", {})
-                    assert not old & {o["word"] for o in g.suggest[p] if not o.get("wild")}, "다른 제시어인데 같은 단어"
-                if not g.rerolls[p]:
-                    expect_error(lambda: g.act(p, "reroll", {}), "다른 제시어 횟수 제한 없음")
+            expect_error(lambda: g.act(g.order[0], "reroll", {}), "제시어 바꾸기가 됨")
         todo = g.order[:]
         rng.shuffle(todo)
         lag = set(rng.sample(todo, rng.randint(1, 2))) if rng.random() < 0.4 else set()
@@ -640,33 +646,97 @@ def test_relay_rules():
     # 설정
     s = relay.default_settings()
     relay.update_settings(s, {"draw_time": "60", "guess_time": 30}, 4)
-    assert s == {"draw_time": 60, "guess_time": 30}
+    assert s == {"draw_time": 60, "guess_time": 30, "cats": relay.CAT_NAMES, "wild": True}
     expect_error(lambda: relay.update_settings(s, {"draw_time": 61}, 4), "없는 시간 허용")
     expect_error(lambda: relay.update_settings(s, {"guess_time": "abc"}, 4), "글자 시간 허용")
     assert relay.lobby_view(s, 4)["steps"] == 5 and relay.lobby_view(s, 4)["even"]
     assert relay.lobby_view(s, 2)["errors"] and not relay.lobby_view(s, 3)["errors"]
+
+    # 제시어 분류: 여러 개 켜고 끄기, 모두 고르기/빼기, 하나도 없으면 시작 불가
+    relay.update_settings(s, {"cats_all": False}, 4)
+    assert s["cats"] == [] and relay.lobby_view(s, 4)["errors"] == ["제시어 분류를 하나 이상 골라 주세요."]
+    expect_error(lambda: relay.create(players(4), s), "분류 없이 시작됨")
+    relay.update_settings(s, {"cat": "속담·관용구"}, 4)
+    relay.update_settings(s, {"cat": "영화"}, 4)
+    assert s["cats"] == ["영화", "속담·관용구"], "원래 순서대로 정리되지 않음"
+    relay.update_settings(s, {"cat": "영화"}, 4)
+    assert s["cats"] == ["속담·관용구"]
+    expect_error(lambda: relay.update_settings(s, {"cat": "없는분류"}, 4), "없는 분류 허용")
+    lb = relay.lobby_view(s, 4)
+    assert not lb["errors"] and lb["words"] == len(relay.CATEGORIES["속담·관용구"])
+    relay.update_settings(s, {"wild": False}, 4)
+    assert s["wild"] is False and relay.lobby_view(s, 4)["wild"] is False
+    relay.update_settings(s, {"cats_all": True, "wild": True}, 4)
+    assert s["cats"] == relay.CAT_NAMES and s["wild"] is True
+    assert relay.create(players(3), {"draw_time": 0, "guess_time": 0}).cats == relay.CAT_NAMES   # 예전 설정도 동작
 
     # 제시어 목록: 카테고리별, 중복 없음, 길이 제한
     words = [w for _, w in relay.WORDS]
     assert len(set(words)) == len(words) > 400, [w for w in words if words.count(w) > 1]
     assert all(0 < len(w) <= relay.MAX_WORD and "\n" not in w for w in words)
     assert relay.WILD not in words and len(relay.CATEGORIES) >= relay.SUGGEST
-    for cat in ("영화", "드라마·예능", "책·동화"):
-        assert len(relay.CATEGORIES[cat]) >= 40, cat
-    assert len(relay.CATEGORIES["동물·음식·물건"]) >= 200
+    assert len(words) >= 2000 and len(relay.CATEGORIES) >= 15
+    for cat, ws in relay.CATEGORIES.items():
+        assert len(ws) >= 50, cat
+    for cat in ("영화", "책·동화", "동물", "음식", "물건"):
+        assert len(relay.CATEGORIES[cat]) >= 100, cat
 
-    # 추천 카드: 12명이 모두 다른 단어, 다른 제시어는 3번까지, 많이 돌려도 겹치지 않음
+    # 제시어 카드: 3장, 바꾸기 없음, 고른 분류에서만, 12명이 모두 다른 단어
     wild_sets = 0
     for seed in range(200):
         g = relay.create(players(12), relay.default_settings(), rng=random.Random(seed))
-        for p in g.order:
-            for _ in range(relay.REROLLS):
-                g.act(p, "reroll", {})
-            expect_error(lambda: g.act(p, "reroll", {}), "다른 제시어 4번째 허용")
+        expect_error(lambda: g.act("p0", "reroll", {}), "제시어 바꾸기가 됨")
+        assert all(len(g.suggest[p]) == 3 for p in g.order)
         shown = [o["word"] for p in g.order for o in g.suggest[p] if not o.get("wild")]
         assert len(shown) == len(set(shown)), "추천 단어가 사람끼리 겹침"
         wild_sets += sum(1 for p in g.order if any(o.get("wild") for o in g.suggest[p]))
     assert 0.1 < wild_sets / (200 * 12) < 0.3, wild_sets
+    for seed in range(100):
+        rng = random.Random(seed)
+        cats = rng.sample(relay.CAT_NAMES, rng.randint(1, 4))
+        g = relay.create(players(12), {"draw_time": 0, "guess_time": 0, "cats": cats, "wild": False}, rng=rng)
+        for p in g.order:
+            opts = g.suggest[p]
+            assert len(opts) == 3 and not any(o.get("wild") for o in opts), "'아무거나'를 껐는데 나옴"
+            assert all(o["cat"] in cats and o["word"] in relay.CATEGORIES[o["cat"]] for o in opts)
+            assert len({o["word"] for o in opts}) == 3, "한 묶음에 같은 단어"
+            if len(cats) >= 3:
+                assert len({o["cat"] for o in opts}) == 3, "분류가 3개 이상인데 같은 분류"
+    # 분류 하나(단어 24개)로 12명(36장 필요)이어도 묶음 안에서는 겹치지 않음
+    g = relay.create(players(12), {"draw_time": 0, "guess_time": 0, "cats": ["직업"]}, rng=random.Random(9))
+    assert all({o["cat"] for o in g.suggest[p] if not o.get("wild")} == {"직업"} for p in g.order)
+
+    # 정해진 제시어는 서버가 기록할 수 있게 알려 준다 (스케치북마다 한 번, 고치기 해도 한 번)
+    got = []
+    relay.on_words = got.append
+    try:
+        g = relay.create(players(4), relay.default_settings(), rng=random.Random(4))
+        g.suggest["p0"] = [{"word": "기생충", "cat": "영화"}, {"word": "명량", "cat": "영화"},
+                           {"word": "그림의 떡", "cat": "속담·관용구"}]
+        g.suggest["p1"] = [{"word": "괴물", "cat": "영화"}, {"word": "타짜", "cat": "영화"},
+                           {"word": relay.WILD, "cat": relay.WILD_CAT, "wild": True}]
+        g.act("p0", "submit", {"text": "기생충"})
+        g.act("p0", "unsubmit", {})
+        g.act("p0", "submit", {"text": "명량"})
+        g.act("p1", "submit", {"text": "로봇 청소기의 반란"})
+        g.act("p2", "submit", {"text": next(o["word"] for o in g.suggest["p2"] if not o.get("wild"))})
+        assert not got, "모두 정하기 전에 기록됨"
+        g.act("p0", "force", {"is_host": True})            # p3은 자동 선택
+        assert len(got) == 1 and len(got[0]) == 4 and g.phase == "draw"
+        rec = {r["word"]: r for r in got[0]}
+        assert rec["명량"] == {"word": "명량", "cat": "영화", "how": "pick"} and "기생충" not in rec
+        assert rec["로봇 청소기의 반란"] == {"word": "로봇 청소기의 반란", "cat": relay.WILD_CAT, "how": "free"}
+        assert sum(1 for r in got[0] if r["how"] == "auto") == 1
+        while g.phase != "end":
+            g.act("p0", "force", {"is_host": True})
+        assert len(got) == 1, "제시어가 아닌 단계에서도 기록됨"
+    finally:
+        relay.on_words = None
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        server.log_relay_words(got[0])
+    lines = buf.getvalue().splitlines()
+    assert len(lines) == 4 and all(x.startswith("[제시어] ") for x in lines)
+    assert "[제시어] 아무거나 | 로봇 청소기의 반란 (직접 입력)" in lines
 
     # 고를 수 있는 것: 추천 카드의 단어, 또는 '아무거나' 카드가 있을 때만 직접 쓴 단어
     g = relay.create(players(3), relay.default_settings(), rng=random.Random(3))
@@ -677,7 +747,7 @@ def test_relay_rules():
     g.act("p0", "submit", {"text": " 귀가   얇다 "})
     assert g.chains[0][0]["text"] == "귀가 얇다" and g.chains[0][0]["cat"] == "속담·관용구"
     assert g.view_for("p0")["task"]["mine"]["cat"] == "속담·관용구"
-    expect_error(lambda: g.act("p0", "reroll", {}), "낸 뒤 제시어 바뀜")
+    expect_error(lambda: g.act("p0", "reroll", {}), "제시어 바꾸기가 됨")
     g.suggest["p1"] = [{"word": "괴물", "cat": "영화"}, {"word": relay.WILD, "cat": relay.WILD_CAT, "wild": True}]
     expect_error(lambda: g.act("p1", "submit", {"text": relay.WILD}), "'아무거나'를 그대로 냄")
     g.act("p1", "submit", {"text": "가" * 100})
@@ -794,6 +864,99 @@ def test_http_big_drawing():
         httpd.shutdown()
         httpd.server_close()
     print("  [HTTP] 큰 그림(64KB 초과) 제출 · 그림 따로 받기 · 공개 범위 · 너무 큰 요청 거절 확인")
+
+
+def test_http_live_updates():
+    """실제 HTTP로: 기다리던 상태 요청이 바뀌는 즉시 답하는지 (렉 줄이기)"""
+    import time
+    server.ROOMS.clear()
+    httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=server.tick_loop, daemon=True).start()
+
+    def call(path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+
+    def wait_in_background(code, pid, ver, ms):
+        box = {}
+
+        def run():
+            t0 = time.monotonic()
+            box["status"], box["st"] = call(f"/api/state?room={code}&pid={pid}&ver={ver}&wait={ms}")
+            box["at"] = time.monotonic()
+            box["took"] = box["at"] - t0
+        th = threading.Thread(target=run)
+        th.start()
+        time.sleep(0.25)            # 서버에서 기다리는 중이 되도록
+        return th, box
+
+    try:
+        _, res = call("/api/create", {"name": "가", "game": "bell"})
+        code, a = res["room"], res["pid"]
+        b = call("/api/join", {"room": code, "name": "나"})[1]["pid"]
+        _, out = call("/api/action", {"room": code, "pid": a, "type": "start"})
+        assert out["state"]["game"]["phase"] == "play" and out["state"]["ver"] == server.ROOMS[code].ver, out
+        g = server.ROOMS[code].game
+        clock = FakeClock()
+        clock.t = g.ready_at          # 바로 뒤집을 수 있고, 자동 뒤집기는 아직
+        g.clock = clock
+        flipper = g.turn
+        watcher = b if flipper == a else a
+        _, st = call(f"/api/state?room={code}&pid={watcher}")
+        v = st["ver"]
+
+        # 1) 다른 사람이 뒤집으면 기다리던 요청이 곧바로 새 카드를 받는다
+        th, box = wait_in_background(code, watcher, v, 4000)
+        assert th.is_alive(), "바뀐 게 없는데 바로 답함"
+        sent = time.monotonic()
+        _, out = call("/api/action", {"room": code, "pid": flipper, "type": "flip"})
+        assert out["state"]["game"]["piles"][flipper]["top"], "행동 응답에 새 화면이 없음"
+        th.join(5)
+        assert box["status"] == 200 and box["st"]["ver"] > v
+        assert box["st"]["game"]["piles"][flipper]["top"] is not None
+        assert box["at"] - sent < 0.5, f"뒤집은 카드가 늦게 옴: {box['at'] - sent:.2f}초"
+
+        # 2) 바뀐 게 없으면 정해 준 시간만큼 기다렸다가 같은 번호로 답한다
+        v = box["st"]["ver"]
+        t0 = time.monotonic()
+        _, st = call(f"/api/state?room={code}&pid={watcher}&ver={v}&wait=300")
+        took = time.monotonic() - t0
+        assert st["ver"] == v and 0.25 <= took < 1.5, took
+
+        # 3) 시간이 지나 저절로 바뀌는 것(자동 뒤집기)도 요청 없이 바로 알려 준다
+        seq = g.seq
+        th, box = wait_in_background(code, watcher, v, 4000)
+        sent = time.monotonic()
+        clock.t += 10
+        th.join(5)
+        assert box["st"]["ver"] > v and box["st"]["game"]["seq"] == seq + 1
+        assert box["at"] - sent < 0.5, f"자동 뒤집기가 늦게 옴: {box['at'] - sent:.2f}초"
+
+        # 4) 채팅도 바로 간다
+        v = box["st"]["ver"]
+        th, box = wait_in_background(code, watcher, v, 4000)
+        call("/api/action", {"room": code, "pid": flipper, "type": "chat", "text": "안녕"})
+        th.join(5)
+        assert box["st"]["chat"][-1]["text"] == "안녕"
+
+        # 5) 기다리는 동안 내보내지면 '방에 없음'으로 바로 답한다
+        call("/api/action", {"room": code, "pid": a, "type": "abort"})
+        _, st = call(f"/api/state?room={code}&pid={b}")
+        th, box = wait_in_background(code, b, st["ver"], 4000)
+        call("/api/action", {"room": code, "pid": a, "type": "kick", "target": b})
+        th.join(5)
+        assert box["status"] == 404 and box["took"] < 1.5
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    print("  [HTTP] 바뀐 상태 즉시 받기 (뒤집기 · 자동 뒤집기 · 채팅 · 내보내기) · 행동 응답에 새 화면 포함 확인")
 
 
 # ===========================================================================
@@ -2424,9 +2587,18 @@ def test_bluff_rules():
     assert bluff.say(4, 3) == "3이 4개" and bluff.say(2, 5) == "5가 2개"
     # ---- 설정
     s = bluff.default_settings()
-    assert s == {"dice": 5, "wild": True, "exact": True, "cliff": True, "turn_time": 0}
+    assert s == {"dice": 5, "wild": True, "exact": True, "cliff": True, "hints": True, "turn_time": 0}
     bluff.update_settings(s, {"dice": "3", "wild": False, "exact": 0, "turn_time": 30}, 3)
-    assert s == {"dice": 3, "wild": False, "exact": False, "cliff": True, "turn_time": 30}
+    assert s == {"dice": 3, "wild": False, "exact": False, "cliff": True, "hints": True, "turn_time": 30}
+    # 확률 도우미: 끄면 로비 · 게임 화면의 rules 에 꺼짐으로 전달되고, 게임 규칙 자체는 그대로
+    bluff.update_settings(s, {"hints": False}, 3)
+    assert s["hints"] is False and bluff.lobby_view(s, 3)["hints"] is False
+    gh = bluff.create(players(3), s, rng=random.Random(1), clock=FakeClock())
+    assert gh.view_for(gh.order[0])["rules"]["hints"] is False and "확률 도우미" not in gh.log[0]
+    gh = bluff.create(players(3), bluff.default_settings(), rng=random.Random(1), clock=FakeClock())
+    assert gh.view_for(gh.order[0])["rules"]["hints"] is True and "확률 도우미" in gh.log[0]
+    assert bluff.lobby_view({k: v for k, v in s.items() if k != "hints"}, 3)["hints"] is True, "예전 설정(키 없음)은 켬"
+    bluff.update_settings(s, {"hints": True}, 3)
     for bad in ({"dice": 6}, {"turn_time": 20}, {"dice": "x"}):
         expect_error(lambda: bluff.update_settings(s, bad, 3), f"잘못된 설정 허용 {bad}")
     assert bluff.lobby_view(s, 1)["errors"] and bluff.lobby_view(s, 9)["errors"] and not bluff.lobby_view(s, 8)["errors"]
@@ -2599,6 +2771,497 @@ def test_bluff_rules():
     print("  [허풍 주사위] 더 높게 부르기(1로 바꾸기 절반·1에서 두 배+1) · 개수 세기 · 설정 · 차례 · 주사위 가림 · "
           "의심 성공/실패 · 딱 맞아(되찾기·한도·실패) · 벼랑 끝(한 번만·눈 고정·1개인 사람 예외) · 규칙 끄기 · "
           "시간 초과 · 탈락·건너뛰기 · 순위 확인")
+
+
+# ===========================================================================
+# 개미굴 스파이
+# ===========================================================================
+
+TN = tunnel
+_tn_id = itertools.count(10000)
+
+
+def tn_path(exits, dead=False):
+    return {"id": next(_tn_id), "type": "path", "exits": exits, "dead": dead}
+
+
+def tn_act(kind, *tools):
+    c = {"id": next(_tn_id), "type": kind}
+    if kind == "break":
+        c["tool"] = tools[0]
+    elif kind == "fix":
+        c["tools"] = list(tools)
+    return c
+
+
+def tn_game(n=4, rounds=2, draw_button=True, turn_time=0, seed=1):
+    clock = FakeClock()
+    g = tunnel.create(players(n), {"rounds": rounds, "draw_button": draw_button, "turn_time": turn_time},
+                      rng=random.Random(seed), clock=clock)
+    return g, clock
+
+
+def tn_seats(g):
+    """지금 차례인 사람부터 순서대로"""
+    i = g.order.index(g.turn)
+    return g.order[i:] + g.order[:i]
+
+
+def tn_cards_total(g):
+    on_board = sum(1 for c in g.board.values() if c["kind"] == "path")
+    return len(g.deck) + sum(len(h) for h in g.hands.values()) + on_board + g.discards
+
+
+def tn_check(g):
+    if g.phase == "play":
+        assert g.hands[g.turn], "손패 없는 사람에게 차례"
+        assert all(len(h) <= TN.HAND[g.n] for h in g.hands.values()), "손패가 처음보다 많음"
+        assert g.draw_wait is None or (g.draw_button and g.deck), "뽑을 수 없는데 뽑기 기회"
+        assert tn_cards_total(g) == TN.DECK_SIZE, "카드 수가 맞지 않음"
+    for p in g.order:
+        v = g.view_for(p)
+        json.dumps(v)
+        for c in v["board"]:
+            if c.get("hidden"):
+                assert "gold" not in c and "exits" not in c, "뒤집히지 않은 목표가 새어 나감"
+        if g.phase == "play":
+            assert v["hand"] == g.hands[p] and v["role"] == g.roles[p]
+            assert v["result"] is None or v["result"]["round"] < g.round
+            assert set(map(str, v["peeks"])) <= {"0", "1", "2"}
+            assert (v["spots"] != {}) <= (p == g.turn), "내 차례가 아닌데 놓을 곳"
+        assert "roles" not in v and "deck_cards" not in v
+
+
+def tn_check_result(g):
+    """라운드 끝 꿀 카드: 일개미 승리면 일개미마다 1장, 스파이 승리면 스파이마다 정해진 꿀만큼"""
+    r = g.result
+    ants = [p for p in g.order if r["roles"][p] == "ant"]
+    spies = [p for p in g.order if r["roles"][p] == "spy"]
+    if r["team"] == "ant":
+        assert sorted(r["pickers"]) == sorted(ants) and all(len(r["cards"][p]) == 1 for p in ants)
+        assert not any(r["cards"][p] for p in spies)
+        got = [r["cards"][p][0] for p in r["pickers"]]
+        assert got == sorted(got, reverse=True), "꿀 카드를 큰 것부터 고르지 않음"
+        if r["roles"][r["finder"]] == "ant":
+            assert r["pickers"][0] == r["finder"]
+    else:
+        assert all(sum(r["cards"][p]) == TN.SPY_POINTS[len(spies)] for p in spies) and not any(r["cards"][p] for p in ants)
+    assert all(sum(r["cards"][p]) == r["gain"][p] for p in g.order)
+    assert sum(g.gold) + sum(g.score.values()) == TN.GOLD_TOTAL, "꿀 카드 수가 맞지 않음"
+
+
+def play_tunnel_game(n, rounds, draw_button, rng, stats):
+    g, clock = tn_game(n, rounds, draw_button, seed=rng.random())
+    steps = 0
+    checked = 0
+    while g.phase != "end":
+        steps += 1
+        assert steps < 4000, "끝나지 않음"
+        if g.result and g.result["round"] > checked:
+            tn_check_result(g)
+            checked = g.result["round"]
+        tn_check(g)
+        if g.phase == "result":
+            assert g.view_for(g.order[0])["result"]["round"] == g.round
+            if rng.random() < 0.5:
+                g.act(g.order[0], "skip", {"is_host": True})
+            else:
+                clock.t += TN.RESULT_SECS
+                g.tick()
+            continue
+        if g.draw_wait is not None and rng.random() < 0.8:
+            g.act(g.draw_wait, "draw", {})
+            stats["draws"] += 1
+        p = g.turn
+        v = g.view_for(p)
+        c = rng.choice(v["hand"])
+        before = sum(g.lost.values())
+        kind = c["type"]
+        if kind == "path" and v["spots"].get(c["id"]):
+            x, y, r = max(v["spots"][c["id"]], key=lambda s: s[0] + rng.random() * 4)
+            g.act(p, "play", {"card": c["id"], "x": x, "y": y, "rot": r})
+            stats["paths"] += 1
+        elif kind == "break" and any(c["tool"] not in g.broken[q] for q in g.order if q != p):
+            g.act(p, "play", {"card": c["id"], "target": rng.choice([q for q in g.order if q != p and c["tool"] not in g.broken[q]])})
+        elif kind == "fix" and any(t in g.broken[q] for q in g.order for t in c["tools"]):
+            g.act(p, "play", {"card": c["id"], "target": rng.choice([q for q in g.order if any(t in g.broken[q] for t in c["tools"])])})
+        elif kind == "scout" and any(g.board[pos]["hidden"] for pos in TN.GOALS):
+            goal = rng.choice([i for i, pos in enumerate(TN.GOALS) if g.board[pos]["hidden"]])
+            g.act(p, "play", {"card": c["id"], "goal": goal})
+            if g.phase == "play":
+                assert g.view_for(p)["peeks"][goal] == ("gold" if g.board[TN.GOALS[goal]]["gold"] else "stone")
+        elif kind == "cavein" and rng.random() < 0.4 and any(b["kind"] == "path" for b in g.board.values()):
+            x, y = rng.choice([k for k, b in g.board.items() if b["kind"] == "path"])
+            g.act(p, "play", {"card": c["id"], "x": x, "y": y})
+            assert (x, y) not in g.board
+        else:
+            if kind == "path" and g.broken[p]:
+                expect_error(lambda: g.act(p, "play", {"card": c["id"], "x": 1, "y": 0}), "다쳤는데 굴을 놓음")
+            g.act(p, "discard", {"card": c["id"]})
+        stats["missed"] += sum(g.lost.values()) - before if g.phase == "play" else 0
+    assert len(g.history) == rounds and g.ranking and g.winners
+    tn_check_result(g)
+    assert sum(sum(h["gain"].values()) for h in g.history) == sum(g.score.values())
+    for h in g.history:
+        stats[h["team"]] += 1
+    return g
+
+
+def test_tunnel_all_setups():
+    rng = random.Random(77)
+    stats = {"ant": 0, "spy": 0, "paths": 0, "draws": 0, "missed": 0}
+    games = 0
+    for n in range(3, 11):
+        for draw_button in (True, False):
+            for _ in range(8):
+                play_tunnel_game(n, rng.choice(TN.ROUND_OPTIONS), draw_button, rng, stats)
+                games += 1
+    assert stats["ant"] and stats["spy"] and stats["missed"]
+    print(f"  [개미굴 스파이] {games}판 (3~10명 × 뽑기 버튼 on/off): 일개미 승 {stats['ant']} · 스파이 승 {stats['spy']} · "
+          f"굴 {stats['paths']}장 · 뽑기 {stats['draws']}번 · 뽑기 놓침 {stats['missed']}번")
+
+
+def test_tunnel_rules():
+    N, E, S, W, ALL = TN.N, TN.E, TN.S, TN.W, TN.ALL
+    assert TN.rot180(N | E) == S | W and TN.rot180(ALL) == ALL and TN.rot180(E | W) == E | W and TN.rot180(S) == N
+    deck = TN.make_deck(random.Random(3))
+    assert len(deck) == TN.DECK_SIZE == 67 and len({c["id"] for c in deck}) == 67
+    assert sum(1 for c in deck if c["type"] == "path") == 40 and sum(1 for c in deck if c.get("dead")) == 9
+    assert sum(1 for c in deck if c["type"] == "break") == 9 and sum(1 for c in deck if c["type"] == "fix") == 9
+    assert sum(1 for c in deck if c["type"] == "scout") == 6 and sum(1 for c in deck if c["type"] == "cavein") == 3
+    # 굴 모양별 장수 (180도 돌린 모양은 같은 카드로 친다)
+    k = lambda b: min(b, TN.rot180(b))  # noqa: E731
+    shape = collections.Counter((k(c["exits"]), c["dead"]) for c in deck if c["type"] == "path")
+    assert shape[(ALL, False)] == 5 and shape[(k(N | E | S), False)] == 5 and shape[(k(E | S | W), False)] == 5
+    assert shape[(N | S, False)] == 4 and shape[(E | W, False)] == 3
+    assert shape[(k(W | S), False)] == 5 and shape[(k(E | S), False)] == 4
+    assert sum(v for (_, dead), v in shape.items() if dead) == 9 and all(v == 1 for (_, dead), v in shape.items() if dead)
+    assert sum(1 for c in deck if c["type"] == "fix" and len(c["tools"]) == 2) == 3
+    assert sum(TN.ROLES[10]) == 11 and TN.ROLES[10] == (4, 7)
+
+    # 설정
+    s = TN.default_settings()
+    assert s == {"rounds": 3, "draw_button": True, "turn_time": 0}
+    TN.update_settings(s, {"rounds": "1", "draw_button": False, "turn_time": 60}, 4)
+    assert s == {"rounds": 1, "draw_button": False, "turn_time": 60}
+    for bad in ({"rounds": 4}, {"turn_time": 45}, {"rounds": "x"}):
+        expect_error(lambda: TN.update_settings(s, bad, 4), f"잘못된 설정 허용 {bad}")
+    TN.update_settings(s, {"draw_button": 1}, 4)
+    assert s["draw_button"] is False, "True가 아닌 값으로 켜짐"
+    for n in range(3, 11):
+        lb = TN.lobby_view(TN.default_settings(), n)
+        assert not lb["errors"] and (lb["spies"], lb["ants"]) == TN.ROLES[n] and lb["hand"] == TN.HAND[n]
+        assert sum(TN.ROLES[n]) == n + 1, "역할 카드는 인원보다 한 장 많아야 함"
+    assert TN.lobby_view(TN.default_settings(), 2)["errors"] and TN.lobby_view(TN.default_settings(), 11)["errors"]
+    expect_error(lambda: TN.create(players(2), TN.default_settings()), "2명 시작")
+    expect_error(lambda: TN.create(players(3), {"rounds": 5}), "없는 라운드 수")
+
+    # 시작 상태 · 정보 공개 범위
+    for seed in range(40):
+        g, _ = tn_game(n=3 + seed % 8, seed=seed)
+        assert all(len(h) == TN.HAND[g.n] for h in g.hands.values())
+        spies = sum(1 for r in g.roles.values() if r == "spy")
+        assert spies <= TN.ROLES[g.n][0] and g.n - spies <= TN.ROLES[g.n][1]
+        assert sum(1 for pos in TN.GOALS if g.board[pos]["gold"]) == 1 and len(g.board) == 4
+        assert tn_cards_total(g) == TN.DECK_SIZE
+        tn_check(g)
+
+    # 굴 놓기: 맞닿는 면 · 개미집과 이어짐 · 판 밖 · 돌리기 · 막힌 굴
+    g, clock = tn_game(4, seed=2)
+    a, b, c, d = tn_seats(g)
+    for p in g.order:
+        g.roles[p] = "ant"
+    g.roles[d] = "spy"
+    ew, ns, corner, dead_ew, ew2 = tn_path(E | W), tn_path(N | S), tn_path(W | S), tn_path(E | W, True), tn_path(E | W)
+    g.hands[a] = [ew, ns, corner, dead_ew, ew2, tn_act("scout")]
+    assert g.can_place(E | W, 1, 0) and g.can_place(N | S, 0, 1) and g.can_place(N | S, 0, -1) and g.can_place(E | W, -1, 0)
+    assert not g.can_place(E | W, 0, 1), "흙과 굴이 맞닿음"
+    assert not g.can_place(E | W, 2, 0), "떨어진 곳에 놓임"
+    assert not g.can_place(E | W, 0, 0), "이미 있는 칸에 놓임"
+    assert not g.can_place(ALL, 0, -5) and not g.can_place(N | S, 0, 5), "판 밖에 놓임"
+    assert g.can_place(W | S, 1, 0) and not g.can_place(TN.rot180(W | S), 1, 0)
+    v = g.view_for(a)
+    assert [1, 0, 0] in v["spots"][corner["id"]] and [1, 0, 1] not in v["spots"][corner["id"]]
+    assert [-1, 0, 1] in v["spots"][corner["id"]], "돌려서 놓을 곳이 없음"
+    assert g.view_for(b)["spots"] == {}
+    expect_error(lambda: g.act(a, "play", {"card": ew["id"], "x": 2, "y": 0}), "떨어진 곳에 놓음")
+    expect_error(lambda: g.act(b, "play", {"card": ew["id"], "x": 1, "y": 0}), "남의 차례에 놓음")
+    expect_error(lambda: g.act(a, "play", {"card": 99999, "x": 1, "y": 0}), "없는 카드")
+    expect_error(lambda: g.act(a, "play", {"card": corner["id"], "x": 1, "y": 0, "rot": 1}), "돌려서 안 맞는데 놓임")
+    g.act(a, "play", {"card": dead_ew["id"], "x": 1, "y": 0})
+    assert g.board[(1, 0)]["dead"] and g.turn == b and g.draw_wait == a and len(g.hands[a]) == 5
+    assert not g.can_place(E | W, 2, 0), "막힌 굴 너머로 이어짐"
+    assert g.reached() == {(0, 0)}
+
+    # 뽑기 버튼 규칙
+    expect_error(lambda: g.act(b, "draw", {}), "남이 뽑기")
+    g.act(a, "draw", {})
+    assert len(g.hands[a]) == 6 and g.draw_wait is None
+    expect_error(lambda: g.act(a, "draw", {}), "두 번 뽑기")
+    g.hands[b] = [tn_path(N | S), tn_act("break", "jaw"), tn_act("fix", "jaw"), tn_act("cavein")]
+    g.act(b, "play", {"card": g.hands[b][0]["id"], "x": 0, "y": 1})
+    assert g.draw_wait == b and g.turn == c and len(g.hands[b]) == 3
+    g.hands[c] = [tn_act("break", "jaw"), tn_act("break", "leg"), tn_act("fix", "jaw", "leg"), tn_act("scout")]
+    g.act(c, "play", {"card": g.hands[c][0]["id"], "target": a})              # b는 안 뽑음 → 기회 사라짐
+    assert g.lost[b] == 1 and len(g.hands[b]) == 3 and g.draw_wait == c and "안 뽑았어요" in g.log[-2]
+    expect_error(lambda: g.act(b, "draw", {}), "놓친 뒤에 뽑기")
+    assert g.view_for(a)["lost"][b] == 1 and g.view_for(a)["draw_wait"] == c
+
+    # 다침 · 치료
+    assert g.broken[a] == ["jaw"]
+    g.act(c, "draw", {})
+    g.hands[d] = [tn_act("break", "jaw"), tn_act("fix", "feel"), tn_act("fix", "jaw", "leg"), tn_path(E | W)]
+    expect_error(lambda: g.act(d, "play", {"card": g.hands[d][0]["id"], "target": a}), "같은 곳 두 번 다침")
+    expect_error(lambda: g.act(d, "play", {"card": g.hands[d][0]["id"], "target": d}), "자기에게 다침")
+    expect_error(lambda: g.act(d, "play", {"card": g.hands[d][0]["id"]}), "대상 없이 다침")
+    expect_error(lambda: g.act(d, "play", {"card": g.hands[d][1]["id"], "target": a}), "다치지 않은 곳 치료")
+    g.act(d, "play", {"card": g.hands[d][0]["id"], "target": b})
+    assert g.broken[b] == ["jaw"]
+    expect_error(lambda: g.act(a, "play", {"card": ew2["id"], "x": -1, "y": 0}), "다쳤는데 굴을 놓음")
+    assert g.view_for(a)["spots"] == {}
+    g.hands[a].append(tn_act("fix", "jaw", "leg"))
+    g.act(a, "play", {"card": g.hands[a][-1]["id"], "target": a})            # 두 곳 치료 카드 → 다친 턱
+    assert g.broken[a] == [] and g.lost[d] == 1
+    g.hands[b].append(tn_act("fix", "jaw"))
+    g.act(b, "play", {"card": g.hands[b][-1]["id"], "target": b, "tool": "jaw"})
+    assert g.broken[b] == []
+
+    # 정찰: 본 사람만 안다
+    sc = next(x for x in g.hands[c] if x["type"] == "scout")
+    g.act(c, "play", {"card": sc["id"], "goal": 2})
+    kind = "gold" if g.board[TN.GOALS[2]]["gold"] else "stone"
+    assert g.view_for(c)["peeks"] == {2: kind} and g.view_for(a)["peeks"] == {} and "아래 목표를 몰래" in g.log[-1]
+
+    # 무너뜨리기: 굴만, 개미집·목표는 안 됨
+    g.hands[d].append(tn_act("cavein"))
+    cv = g.hands[d][-1]
+    expect_error(lambda: g.act(d, "play", {"card": cv["id"], "x": 0, "y": 0}), "개미집 무너뜨림")
+    expect_error(lambda: g.act(d, "play", {"card": cv["id"], "x": 8, "y": 0}), "목표 무너뜨림")
+    expect_error(lambda: g.act(d, "play", {"card": cv["id"], "x": 5, "y": 3}), "빈 칸 무너뜨림")
+    g.act(d, "play", {"card": cv["id"], "x": 0, "y": 1})
+    assert (0, 1) not in g.board and g.last == {"pid": d, "kind": "cavein", "x": 0, "y": 1}
+
+    # 꿀단지 찾기: 돌덩이는 닿은 쪽에 맞게 돌아가고, 그 굴을 따라 꿀단지에 닿으면 일개미 승리
+    g, clock = tn_game(4, rounds=2, seed=5)
+    a, b, c, d = tn_seats(g)
+    g.roles = {a: "ant", b: "ant", c: "spy", d: "ant"}
+    top, mid, low = (g.board[pos] for pos in TN.GOALS)
+    top.update(gold=True, exits=ALL)
+    mid.update(gold=False, exits=E | S)
+    low.update(gold=False, exits=W | N)
+    for x in range(1, 7):
+        g.board[(x, 0)] = {"kind": "path", "exits": E | W, "dead": False}
+    last = tn_path(E | W)
+    g.hands[a][0] = last
+    g.gold = [1, 1, 2, 3, 1]                    # 위에서부터 1 · 3 · 2 를 뒤집게 된다
+    g.act(a, "play", {"card": last["id"], "x": 7, "y": 0})
+    assert not mid["hidden"] and mid["exits"] == W | N and g.phase == "play", "돌덩이가 닿은 쪽으로 안 돌아감"
+    assert top["hidden"] and low["hidden"]
+    vb = g.view_for(b)
+    assert {"x": 8, "y": 0, "kind": "goal", "goal": 1, "exits": W | N, "gold": False} in vb["board"]
+    g.act(a, "draw", {})
+    g.hands[b][0] = tn_path(N | S)
+    g.act(b, "play", {"card": g.hands[b][0]["id"], "x": 8, "y": -1})
+    assert g.phase == "result" and g.result["team"] == "ant" and g.result["finder"] == b and g.result["gold"] == 0
+    # 꿀 카드: 일개미 수(3)만큼 뒤집어 b부터 오른쪽(a → d, 스파이 c는 건너뜀)으로 큰 것부터
+    assert g.result["pickers"] == [b, a, d] and g.result["cards"] == {a: [2], b: [3], c: [], d: [1]}
+    assert g.result["gain"] == {a: 2, b: 3, c: 0, d: 1} and g.score == {a: 2, b: 3, c: 0, d: 1}
+    assert g.gold == [1, 1] and g.view_for(c)["gold_left"] == 2 and "꿀 카드: " in g.log[-1]
+    assert g.draw_wait is None and g.turn is None and all(not g.board[pos]["hidden"] for pos in TN.GOALS)
+    assert g.view_for(c)["result"]["roles"] == g.roles and g.view_for(c)["next_in"] == TN.RESULT_SECS
+    expect_error(lambda: g.act(a, "play", {"card": 1, "x": 1, "y": 1}), "결과 화면에서 카드 냄")
+    expect_error(lambda: g.act(b, "skip", {}), "방장 아닌데 건너뜀")
+    clock.t += TN.RESULT_SECS
+    g.tick()
+    assert g.phase == "play" and g.round == 2 and g.turn == c and len(g.board) == 4    # 마지막에 낸 b 다음 사람부터
+    assert all(len(h) == TN.HAND[4] for h in g.hands.values()) and g.lost == {p: 0 for p in g.order}
+
+    # 아무도 못 내면 스파이 승리 · 마지막 라운드 → 순위
+    g.roles = {a: "spy", b: "ant", c: "spy", d: "ant"}
+    g.deck = []
+    g.gold = [1, 2, 1, 3, 1]
+    for p in g.order:
+        g.hands[p] = [tn_act("scout")]
+    for p in tn_seats(g):
+        g.act(p, "discard", {"card": g.hands[p][0]["id"]})
+    assert g.phase == "end" and g.history[-1]["team"] == "spy" and g.history[-1]["gain"] == {a: 3, b: 0, c: 3, d: 0}
+    assert g.result["cards"] == {a: [3], b: [], c: [2, 1], d: []} and sorted(g.gold) == [1, 1], "스파이 몫 꿀 카드"
+    assert g.score == {a: 5, b: 3, c: 3, d: 1} and g.winners == [a]
+    assert [r["place"] for r in g.ranking] == [1, 2, 2, 4] and "승리" in g.reason
+    expect_error(lambda: g.act(a, "skip", {"is_host": True}), "끝난 뒤 건너뜀")
+
+    # 스파이가 꿀단지에 닿게 해도 일개미 승리 → 그 스파이 오른쪽 첫 일개미부터 꿀 카드
+    g, clock = tn_game(5, rounds=1, seed=6)
+    a, b, c, d, e = tn_seats(g)
+    g.roles = {a: "ant", b: "ant", c: "spy", d: "ant", e: "spy"}
+    for pos in TN.GOALS:
+        g.board[pos].update(gold=False, exits=W | N)
+    g.board[TN.GOALS[1]].update(gold=True, exits=ALL)
+    for x in range(1, 7):
+        g.board[(x, 0)] = {"kind": "path", "exits": E | W, "dead": False}
+    g.gold = [3, 1, 2]
+    seat = c
+    while g.turn != seat:
+        g.act(g.turn, "discard", {"card": g.hands[g.turn][0]["id"]})
+    g.hands[c][0] = tn_path(E | W)
+    g.act(c, "play", {"card": g.hands[c][0]["id"], "x": 7, "y": 0})
+    assert g.phase == "end" and g.result["team"] == "ant" and g.result["finder"] == c
+    assert g.result["pickers"] == [b, a, d] and g.result["cards"] == {a: [2], b: [3], c: [], d: [1], e: []}
+    assert "스파이였어요" in " ".join(g.log[-4:])
+    assert TN.GOLD_CARDS == 28 and TN.GOLD_TOTAL == 44 and sorted(TN.make_gold(random.Random(1))).count(1) == 16
+
+    # 다른 사람이 모두 손패가 없으면 차례가 돌아오고 대신 뽑아 줌
+    g, clock = tn_game(3, rounds=1, seed=9)
+    a, b, c = tn_seats(g)
+    g.hands[b] = []
+    g.hands[c] = []
+    g.hands[a] = [tn_act("scout"), tn_act("scout")]
+    g.act(a, "discard", {"card": g.hands[a][0]["id"]})
+    assert g.turn == a and len(g.hands[a]) == 2 and g.draw_wait is None and g.lost[a] == 0
+
+    # 뽑기 버튼 규칙 끔 → 자동으로 뽑음
+    g, clock = tn_game(3, draw_button=False, seed=4)
+    a, b, c = tn_seats(g)
+    g.act(a, "discard", {"card": g.hands[a][0]["id"]})
+    assert len(g.hands[a]) == TN.HAND[3] and g.draw_wait is None and g.turn == b
+    expect_error(lambda: g.act(a, "draw", {}), "자동 뽑기인데 또 뽑음")
+
+    # 차례 제한 시간 → 카드 1장 자동으로 버림
+    g, clock = tn_game(3, turn_time=30, seed=6)
+    a, b, c = tn_seats(g)
+    assert g.view_for(a)["turn_left"] == 30
+    clock.t += 31
+    g.tick()
+    assert g.turn == b and len(g.hands[a]) == TN.HAND[3] - 1 and "시간 초과" in g.log[-2] and g.draw_wait == a
+    expect_error(lambda: g.act(a, "dance", {}), "없는 행동")
+    print("  [개미굴 스파이] 카드 구성 · 설정 · 역할 수 · 굴 놓기(면 맞추기·이어짐·판 밖·돌리기·막힌 굴) · 뽑기 버튼 규칙(놓치면 -1) · "
+          "다침·치료 · 정찰 공개 범위 · 무너뜨리기 · 돌덩이 방향 · 꿀단지 승리 점수 · 다음 라운드 · 스파이 승리 · 순위 · "
+          "대신 뽑기 · 자동 뽑기 · 시간 초과 확인")
+
+
+# ===========================================================================
+# 뜨거운 감자
+# ===========================================================================
+
+def play_potato_game(n, remove, hide, rng):
+    clock = FakeClock()
+    g = potato.create(players(n), {"remove": remove, "hide": hide, "turn_time": 0}, rng=random.Random(rng.random()), clock=clock)
+    total = sum(g.chips.values())
+    assert len(g.deck) + 1 + len(g.removed) == 33 and g.card not in g.removed
+    while g.phase != "end":
+        assert sum(g.chips.values()) + g.pot == total, "얼음 개수가 맞지 않음"
+        for p in g.order:
+            v = g.view_for(p)
+            for q in g.order:
+                assert (v["chips"][q] is None) == (hide and q != p), "얼음 숨기기 오류"
+            assert v["removed"] is None
+        p = g.turn
+        if g.chips[p] and rng.random() < 0.65:
+            g.act(p, "pass", {})
+        else:
+            if not g.chips[p] and rng.random() < 0.5:
+                expect_error(lambda: g.act(p, "pass", {}), "얼음 없이 넘김")
+            g.act(p, "take", {})
+            assert g.phase == "end" or g.turn == p, "가져간 사람이 다시 하지 않음"
+    assert sum(g.chips.values()) == total and g.pot == 0
+    got = sorted(c for cs in g.cards.values() for c in cs)
+    assert sorted(got + g.removed) == list(range(3, 36))
+    v = g.view_for(g.order[0])
+    assert v["removed"] == g.removed and all(x is not None for x in v["chips"].values())
+    scores = [r["score"] for r in g.ranking]
+    assert scores == sorted(scores) and g.ranking[0]["place"] == 1
+    for r in g.ranking:
+        assert r["score"] == potato.card_points(g.cards[r["pid"]]) - g.chips[r["pid"]]
+    return g
+
+
+def test_potato_all_setups():
+    rng = random.Random(5)
+    games = 0
+    for n in range(2, 8):
+        for remove in potato.REMOVE_OPTIONS:
+            for hide in (True, False):
+                for _ in range(10):
+                    play_potato_game(n, remove, hide, rng)
+                    games += 1
+    print(f"  [뜨거운 감자] {games}판 (2~7명 × 빼는 감자 3가지 × 얼음 숨기기 on/off) 끝까지 진행 · 얼음·감자 개수 · 점수 확인")
+
+
+def test_potato_rules():
+    assert potato.runs([12, 3, 5, 4, 9, 11]) == [[3, 4, 5], [9], [11, 12]]
+    assert potato.card_points([3, 4, 5, 9, 11, 12]) == 3 + 9 + 11 and potato.card_points([]) == 0
+    assert [potato.chips_for(n) for n in range(2, 8)] == [11, 11, 11, 11, 9, 7]
+    s = potato.default_settings()
+    assert s == {"remove": 9, "hide": True, "turn_time": 0}
+    potato.update_settings(s, {"remove": "5", "hide": False, "turn_time": 15}, 3)
+    assert s == {"remove": 5, "hide": False, "turn_time": 15}
+    for bad in ({"remove": 7}, {"turn_time": 20}, {"remove": "x"}):
+        expect_error(lambda: potato.update_settings(s, bad, 3), f"잘못된 설정 허용 {bad}")
+    lb = potato.lobby_view(potato.default_settings(), 6)
+    assert lb == {"remove": 9, "hide": True, "turn_time": 0, "chips": 9, "cards": 24, "errors": []}
+    assert potato.lobby_view(s, 1)["errors"] and potato.lobby_view(s, 8)["errors"]
+    expect_error(lambda: potato.create(players(1), potato.default_settings()), "1명 시작")
+    expect_error(lambda: potato.create(players(3), {"remove": 3}), "없는 설정")
+
+    clock = FakeClock()
+    g = potato.create(players(3), {"remove": 9, "hide": True, "turn_time": 15}, rng=random.Random(2), clock=clock)
+    i = g.order.index(g.turn)
+    a, b, c = g.order[i:] + g.order[:i]
+    assert g.chips == {a: 11, b: 11, c: 11} and len(g.deck) == 23 and g.pot == 0
+    g.card, g.deck = 20, [30, 21, 19]
+    expect_error(lambda: g.act(b, "pass", {}), "남의 차례에 넘김")
+    expect_error(lambda: g.act(a, "dance", {}), "없는 행동")
+    g.act(a, "pass", {})
+    g.act(b, "pass", {})
+    assert g.pot == 2 and g.chips[a] == 10 and g.turn == c
+    va = g.view_for(a)
+    assert va["chips"] == {a: 10, b: None, c: None} and va["score"][b] is None and va["points"][b] == 0
+    g.act(c, "take", {})
+    assert g.cards[c] == [20] and g.chips[c] == 13 and g.pot == 0 and g.card == 19 and g.turn == c
+    assert g.last == {"pid": c, "kind": "take", "card": 20, "pot": 2}
+    g.act(c, "take", {})
+    assert g.cards[c] == [19, 20] and potato.card_points(g.cards[c]) == 19 and g.score(c) == 19 - 13
+    g.chips[a] = 0
+    g.act(c, "pass", {})
+    expect_error(lambda: g.act(a, "pass", {}), "얼음 없이 넘김")
+    clock.t += 16                                       # 시간 초과: 얼음이 없으면 가져감
+    g.tick()
+    assert g.cards[a] == [21] and g.chips[a] == 1 and g.turn == a and "시간 초과" in g.log[-2]
+    clock.t += 16                                       # 얼음이 있으면 넘김
+    g.tick()
+    assert g.chips[a] == 0 and g.pot == 1 and g.turn == b
+    g.act(b, "take", {})                                # 마지막 감자 → 끝
+    assert g.phase == "end" and g.card is None and g.turn is None
+    assert {r["pid"]: r["score"] for r in g.ranking} == {a: 21, b: 30 - 11, c: 19 - 12}
+    assert [r["pid"] for r in g.ranking] == [c, b, a] and g.winners == [c]
+    assert g.view_for(a)["chips"][b] == 11 and g.view_for(a)["removed"] == g.removed
+    expect_error(lambda: g.act(c, "take", {}), "끝난 뒤 가져감")
+
+    g = potato.create(players(2), {"remove": 5, "hide": False, "turn_time": 0}, rng=random.Random(3))
+    p, q = g.order
+    g.cards = {p: [10], q: [10]}
+    g.chips = {p: 3, q: 3}
+    g.deck = []
+    g.turn = p
+    g.act(p, "take", {})
+    assert g.phase == "end"
+    g2 = potato.create(players(2), {"remove": 5, "hide": False, "turn_time": 0}, rng=random.Random(3))
+    g2.cards = {p: [7], q: [5]}
+    g2.chips = {p: 0, q: 0}
+    g2.card, g2.deck, g2.pot = 6, [], 2
+    g2.turn = q
+    g2.act(q, "take", {})                               # 5·6 줄줄이 → 5점, 얼음 2
+    assert g2.ranking[0] == {"pid": q, "place": 1, "score": 3, "points": 5, "chips": 2}
+    g3 = potato.create(players(3), {"remove": 5, "hide": True, "turn_time": 0}, rng=random.Random(3))
+    x, y, z = g3.order
+    g3.cards = {x: [10], y: [12], z: []}
+    g3.chips = {x: 1, y: 3, z: 1}
+    g3.card, g3.deck, g3.pot = 9, [], 0
+    g3.turn = z
+    g3.act(z, "take", {})                               # z 9−1=8 · x 10−1=9 · y 12−3=9 → x·y 공동 2위
+    assert [(r["pid"], r["place"]) for r in g3.ranking] == [(z, 1), (x, 2), (y, 2)] and g3.winners == [z]
+    print("  [뜨거운 감자] 줄줄이 묶기 · 얼음 수 · 설정 · 넘기기·가져가기 · 얼음 숨기기 · 얼음 없으면 못 넘김 · "
+          "시간 초과 · 끝·점수·공동 순위 확인")
 
 
 # ===========================================================================
@@ -2971,12 +3634,13 @@ def test_server_flow():
     assert server.api_state(code10, host10)["lobby"]["errors"]                  # 혼자서는 시작 못 함
     guest10 = server.api_join({"room": code10, "name": "의심왕"})["pid"]
     assert server.api_state(code10, host10)["lobby"] == {"dice": 5, "wild": True, "exact": True, "cliff": True,
-                                                         "turn_time": 0, "errors": []}
-    server.api_action({"room": code10, "pid": host10, "type": "settings", "dice": 3, "exact": False})
-    assert room10.settings == {"dice": 3, "wild": True, "exact": False, "cliff": True, "turn_time": 0}
+                                                         "hints": True, "turn_time": 0, "errors": []}
+    server.api_action({"room": code10, "pid": host10, "type": "settings", "dice": 3, "exact": False, "hints": False})
+    assert room10.settings == {"dice": 3, "wild": True, "exact": False, "cliff": True, "hints": False, "turn_time": 0}
     expect_error(lambda: server.api_action({"room": code10, "pid": guest10, "type": "settings", "dice": 4}), "방장 아닌데 설정")
     server.api_action({"room": code10, "pid": host10, "type": "start"})
     g10 = room10.game
+    assert server.api_state(code10, guest10)["game"]["rules"]["hints"] is False, "확률 도우미 끔이 전달 안 됨"
     for me, other in ((host10, guest10), (guest10, host10)):
         st = server.api_state(code10, me)["game"]
         assert st["phase"] == "bid" and st["mine"] == g10.dice[me] and len(st["mine"]) == 3
@@ -2995,8 +3659,52 @@ def test_server_flow():
     assert g10.round == 2 and g10.phase == "bid"
     server.api_action({"room": code10, "pid": host10, "type": "abort"})
     assert room10.game is None
+
+    # --- 개미굴 스파이 방 ---
+    res = server.api_create({"name": "여왕개미", "game": "tunnel"})
+    code11, host11 = res["room"], res["pid"]
+    room11 = server.ROOMS[code11]
+    g11p = [host11] + [server.api_join({"room": code11, "name": nm})["pid"] for nm in ("일개미", "흰개미")]
+    assert server.api_state(code11, host11)["lobby"] == {"rounds": 3, "draw_button": True, "turn_time": 0, "preview_n": 3,
+                                                         "spies": 1, "ants": 3, "hand": 6, "errors": []}
+    server.api_action({"room": code11, "pid": host11, "type": "settings", "rounds": 1})
+    expect_error(lambda: server.api_action({"room": code11, "pid": g11p[1], "type": "settings", "rounds": 2}), "방장 아닌데 설정")
+    server.api_action({"room": code11, "pid": host11, "type": "start"})
+    g11 = room11.game
+    for p in g11p:
+        st = server.api_state(code11, p)["game"]
+        assert st["hand"] == g11.hands[p] and st["role"] == g11.roles[p] and len(st["hand"]) == 6
+    t11 = g11.turn
+    nxt = g11._next(t11)
+    server.api_action({"room": code11, "pid": t11, "type": "discard", "card": g11.hands[t11][0]["id"]})
+    st = server.api_state(code11, nxt)["game"]
+    assert st["draw_wait"] == t11 and st["turn"] == nxt and st["spots"] is not None and st["hand"] == g11.hands[nxt]
+    server.api_action({"room": code11, "pid": t11, "type": "draw"})
+    assert len(g11.hands[t11]) == 6 and g11.draw_wait is None
+    server.api_action({"room": code11, "pid": host11, "type": "abort"})
+    assert room11.game is None
+
+    # --- 뜨거운 감자 방 ---
+    res = server.api_create({"name": "감자왕", "game": "potato"})
+    code12, host12 = res["room"], res["pid"]
+    room12 = server.ROOMS[code12]
+    guest12 = server.api_join({"room": code12, "name": "얼음왕"})["pid"]
+    assert server.api_state(code12, host12)["lobby"] == {"remove": 9, "hide": True, "turn_time": 0, "chips": 11,
+                                                         "cards": 24, "errors": []}
+    server.api_action({"room": code12, "pid": host12, "type": "settings", "hide": False, "remove": 12})
+    assert room12.settings == {"remove": 12, "hide": False, "turn_time": 0}
+    server.api_action({"room": code12, "pid": host12, "type": "start"})
+    g12 = room12.game
+    p12 = g12.turn
+    server.api_action({"room": code12, "pid": p12, "type": "pass"})
+    st = server.api_state(code12, host12)["game"]
+    assert st["pot"] == 1 and st["turn"] != p12 and st["chips"][p12] == 10 and st["deck"] == 20
+    server.api_action({"room": code12, "pid": st["turn"], "type": "take"})
+    assert g12.cards[st["turn"]] and g12.chips[st["turn"]] == 12
+    server.api_action({"room": code12, "pid": host12, "type": "abort"})
+    assert room12.game is None
     print("  [서버] 게임 목록 · 방 생성(게임별) · 참가 · 설정 · 시작 · 재접속 · 진행 · 재시작 · 중단 · 그림 받기 · 시간 종료 · "
-          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 · 카지노 · 허풍 확인")
+          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 · 카지노 · 허풍 · 개미굴 · 감자 확인")
 
 
 if __name__ == "__main__":
@@ -3010,14 +3718,19 @@ if __name__ == "__main__":
     test_spot_rules()
     test_casino_rules()
     test_bluff_rules()
+    test_tunnel_rules()
+    test_potato_rules()
     test_server_flow()
     test_http_big_drawing()
+    test_http_live_updates()
     test_vault_all_setups()
     test_puzzle_all_setups()
     test_ghost_all_setups()
     test_spot_all_setups()
     test_casino_all_setups()
     test_bluff_all_setups()
+    test_tunnel_all_setups()
+    test_potato_all_setups()
     test_bell_all_setups()
     test_relay_all_setups()
     test_cipher_all_setups()

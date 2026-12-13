@@ -21,6 +21,7 @@
       <li>주사위를 잃은 사람(딱 맞아는 외친 사람)이 다음 라운드를 시작해요. 주사위를 모두 잃으면 탈락!</li>
       <li><b>벼랑 끝 라운드</b>(설정): 누군가 처음으로 주사위가 1개가 되면, 다음 한 라운드는 1이 만능이 아니고 첫 부르기 뒤로 <b>눈을 바꿀 수 없어요</b>(개수만 올리기). 주사위가 1개인 사람만 눈을 바꿀 수 있어요.</li>
       <li><b>마지막까지 남은 한 명</b>이 승리!</li>
+      <li><b>🧮 확률 도우미</b>(설정): 켜면 "예상 약 몇 개"(내 주사위 + 남의 주사위 평균)를 보여 주고, 내 차례에 가장 안전해 보이는 부르기를 미리 골라 줘요. 끄면 오로지 감과 눈치로!</li>
     </ol>`;
   }
 
@@ -41,6 +42,7 @@
       ${flag('wild', '1은 만능', '1은 어떤 눈으로도 세요. 계산이 복잡해지지만 훨씬 재미있어요.')}
       ${flag('exact', '딱 맞아!', '내 차례에 "정확히 그 개수"를 외쳐 주사위를 되찾을 수 있어요.')}
       ${flag('cliff', '벼랑 끝 라운드', '처음으로 주사위가 1개가 된 사람이 생기면 한 라운드 동안 눈을 못 바꾸고 1도 만능이 아니에요.')}
+      ${flag('hints', '🧮 확률 도우미', '"예상 약 몇 개"를 계산해 보여 주고, 내 차례에 가장 안전해 보이는 부르기를 미리 골라 둬요. 끄면 계산 없이 감으로 해요.')}
       <p class="hint">처음 해 보면 주사위 3~4개로 짧게 해 보세요. 차례 제한 시간을 넘기면 자동으로 의심해요(첫 부르기면 대신 불러 줘요).</p>`;
   }
 
@@ -59,13 +61,15 @@
     return ownCount(g, f) + others * (g.wild && f !== 1 ? 1 / 3 : 1 / 6);
   }
   const fmt = x => (Math.round(x * 10) / 10).toString();
+  /** 확률 도우미(설정)가 켜져 있나 */
+  const hintsOn = g => !g.rules || g.rules.hints !== false;
 
-  /** 내 차례가 새로 오면 '예상 개수에 비해 가장 안전한' 부르기를 미리 골라 둠 */
+  /** 내 차례가 새로 오면 '예상 개수에 비해 가장 안전한' 부르기를 미리 골라 둠 (확률 도우미를 켰을 때만) */
   function ensureSel(g) {
     const key = `${g.round}:${g.bids.length}:${g.turn}:${g.phase}`;
     if (key === local.key) return;
     local.key = key; local.f = null; local.q = null;
-    if (g.phase !== 'bid' || g.turn !== S.you || !g.mins) return;
+    if (g.phase !== 'bid' || g.turn !== S.you || !g.mins || !hintsOn(g)) return;
     let best = null;
     for (let f = 1; f <= 6; f++) {
       const m = g.mins[f];
@@ -128,7 +132,7 @@
           <b>${q}개</b>
           <button class="ghost" data-act="bf-q" data-d="1" ${q >= g.total ? 'disabled' : ''}>+</button>
         </div>
-        <p class="hint bf-exp">내 것 ${ownCount(g, f)}개 + 남의 주사위 ${others}개 중 평균 ${fmt(expected(g, f) - ownCount(g, f))}개 ≈ <b>약 ${fmt(expected(g, f))}개</b></p>
+        ${hintsOn(g) ? `<p class="hint bf-exp">내 것 ${ownCount(g, f)}개 + 남의 주사위 ${others}개 중 평균 ${fmt(expected(g, f) - ownCount(g, f))}개 ≈ <b>약 ${fmt(expected(g, f))}개</b></p>` : ''}
         <button class="primary big" data-act="bf-bid">🗣️ "${say(q, f)} 이상!" 부르기</button>`;
     }
     const calls = g.bid ? `
@@ -145,6 +149,7 @@
   function badges(g) {
     const out = [`<span class="bf-round">라운드 ${g.round}</span>`, `<span class="tag">전체 주사위 ${g.total}개</span>`];
     if (g.wild) out.push('<span class="tag wait">1은 만능</span>');
+    if (!hintsOn(g)) out.push('<span class="tag">🧮 확률 도우미 꺼짐</span>');
     if (g.cliff) out.push(`<span class="tag evilk">🧗 벼랑 끝 라운드 · 1은 만능 아님 · 눈 바꾸기 금지</span>`);
     return `<div class="bf-head">${out.join('')}</div>`;
   }
@@ -219,7 +224,7 @@
     const title = mine ? (g.bid ? '내 차례! 더 높게 부를까, 의심할까?' : '내 차례! 첫 부르기를 하세요') : `${nameOf(g.turn)}님 차례`;
     const cur = g.bid
       ? `<div class="bf-now"><span class="hint">지금 부른 것</span> ${sw(g, g.bid.pid)}<b>${nameOf(g.bid.pid)}</b> ${bidLine(g, g.bid, 'big')}
-          ${g.mine ? `<span class="hint">· 예상 약 ${fmt(expected(g, g.bid.f))}개</span>` : ''}</div>`
+          ${g.mine && hintsOn(g) ? `<span class="hint">· 예상 약 ${fmt(expected(g, g.bid.f))}개</span>` : ''}</div>`
       : `<div class="bf-now empty">${mine ? '아직 아무도 안 불렀어요. 먼저 불러 주세요!' : `${nameOf(g.turn)}님이 첫 부르기를 고민 중…`}</div>`;
     const prev = g.result ? `<details class="bf-prev"><summary>지난 라운드 결과 보기</summary>${revealHtml(g, g.result)}</details>` : '';
     return `
