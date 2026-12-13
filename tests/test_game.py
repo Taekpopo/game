@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import server  # noqa: E402
 from games import GAMES, GameError  # noqa: E402
-from games import bell, bluff, casino, cipher, ghost, potato, puzzle, relay, spot, tunnel, vault  # noqa: E402
+from games import bell, bluff, casino, cipher, ghost, potato, puffed, puzzle, relay, spot, tunnel, vault  # noqa: E402
 from games.traitors import (EVIL, GOOD, MISSION_SIZES, OPTIONAL_ROLES, ROLE_INFO,  # noqa: E402
                             TEAM_COUNTS, Game, fails_needed, validate_setup)
 
@@ -3265,6 +3265,222 @@ def test_potato_rules():
 
 
 # ===========================================================================
+# 뻥튀기 장수
+# ===========================================================================
+
+def card(i, s, n):
+    return {"id": i, "s": s, "n": n}
+
+
+def play_puffed_game(n, length, doubt_time, turn_time, rng):
+    clock = FakeClock()
+    g = puffed.create(players(n), {"length": length, "doubt_time": doubt_time, "turn_time": turn_time},
+                      rng=random.Random(rng.random()), clock=clock)
+    start = len(g.deck)
+    assert start == puffed.draw_limit(n, length) and all(len(h) == 6 for h in g.hands.values())
+    total = start + 6 * n
+    turns = 0
+    while g.phase != "end":
+        turns += 1
+        assert turns < 5000, "끝나지 않음"
+        assert len(g.deck) + sum(map(len, g.hands.values())) + len(g.stack) + sum(g.won.values()) == total, "카드 수가 맞지 않음"
+        ids = [c["id"] for h in g.hands.values() for c in h] + [c["id"] for c in g.deck] + [t["card"]["id"] for t in g.stack]
+        assert len(ids) == len(set(ids)), "같은 카드가 두 곳에 있음"
+        top = g.stack[-1] if g.stack else None
+        for p in g.order:
+            v = g.view_for(p)
+            assert v["hand"] == g.hands[p]
+            assert all(set(t) == {"pid", "s", "n", "seq"} for t in v["stack"]), "엎어 놓은 카드가 보임"
+            assert (v["my_top"] is not None) == bool(top and top["pid"] == p)
+        if g.phase == "reveal":
+            clock.t += puffed.REVEAL_TIME + 0.1
+            g.tick()
+            assert g.phase == "play" and not g.stack and g.turn == g.result["loser"]
+            continue
+        if top:
+            q = rng.choice([p for p in g.order if p != top["pid"]])
+            if g.view_for(q)["can_doubt"] and rng.random() < 0.18:
+                trait = rng.choice("ns")
+                won, pile = dict(g.won), len(g.stack)
+                true = puffed.matches(top["card"], trait, top[trait])
+                g.act(q, "doubt", {"trait": trait, "seq": top["seq"]})
+                assert g.result["honest"] == true and g.result["winner"] == (top["pid"] if true else q)
+                assert g.won[g.result["winner"]] == won[g.result["winner"]] + pile
+                continue
+        if g.phase == "last":
+            if rng.random() < 0.3:
+                clock.t += puffed.LAST_WAIT + 0.1
+                g.tick()
+            else:
+                q = next(p for p in g.order if p != top["pid"] and p not in g.trusted)
+                g.act(q, "trust", {"seq": top["seq"]})
+            continue
+        p = g.turn
+        if rng.random() < 0.2:
+            if turn_time and rng.random() < 0.5:
+                clock.t += turn_time + doubt_time + 0.1
+                g.tick()
+            else:
+                g.act(p, "pass", {})
+            continue
+        lg = g.legal()
+        move = {"card": rng.choice(g.hands[p])["id"], "s": rng.choice(lg["suits"]), "n": rng.choice(lg["nums"])}
+        if g.open_at is not None and clock.t < g.open_at:
+            expect_error(lambda: g.act(p, "play", move), "의심할 시간에 덮음")
+            clock.t = g.open_at
+        g.act(p, "play", move)
+    assert g.ranking[0]["place"] == 1 and not (max(g.trophies.values()) >= 2) == (not g.instant)
+    if not g.instant:
+        assert [r["score"] for r in g.ranking] == sorted((r["score"] for r in g.ranking), reverse=True)
+        assert sum(g.trophies.values()) == 3 or not g.deck
+    for r in g.ranking:
+        assert r["score"] == g.won[r["pid"]] + 10 * g.trophies[r["pid"]] - len(g.hands[r["pid"]])
+    return g
+
+
+def test_puffed_all_setups():
+    rng = random.Random(8)
+    games, ends = 0, {"deck": 0, "two": 0, "three": 0}
+    for n in range(2, 7):
+        for length in puffed.LENGTHS:
+            for doubt_time in (0, 3):
+                for turn_time in (0, 20):
+                    for _ in range(10):
+                        g = play_puffed_game(n, length, doubt_time, turn_time, rng)
+                        games += 1
+                        ends["two" if g.instant else "deck" if not g.deck else "three"] += 1
+    assert all(ends.values()), f"나오지 않은 끝 조건이 있음 {ends}"
+    print(f"  [뻥튀기 장수] {games}판 (2~6명 × 길이 3 × 의심할 시간 × 차례 시간) 끝까지 진행 · 카드 수 · 비밀 유지 · 점수 확인 "
+          f"(장사 끝 {ends['deck']} · 황금 2개 {ends['two']} · 황금 3개 소진 {ends['three']})")
+
+
+def test_puffed_rules():
+    deck = puffed.make_deck()
+    assert len(deck) == 100 and len({c["id"] for c in deck}) == 100
+    assert all(sum(1 for c in deck if (c["s"], c["n"]) == (s, n)) == 3 for s in range(3) for n in range(1, 11))
+    assert sum(c["n"] == "*" for c in deck) == 5 and sum(c["s"] == "*" for c in deck) == 5
+    assert all(puffed.draw_limit(n, k) <= 100 - 6 * n for n in range(2, 7) for k in puffed.LENGTHS)
+    wn, ws, c7 = card(1, None, "*"), card(2, "*", None), card(3, 0, 7)
+    assert puffed.matches(wn, "n", 4) and not puffed.matches(wn, "s", 0)        # 숫자 만능
+    assert puffed.matches(ws, "s", 2) and not puffed.matches(ws, "n", 4)        # 재료 만능
+    assert puffed.matches(c7, "n", 7) and puffed.matches(c7, "s", 0) and not puffed.matches(c7, "s", 1)
+    s = puffed.default_settings()
+    assert s == {"length": "normal", "doubt_time": 3, "turn_time": 0}
+    puffed.update_settings(s, {"length": "short", "doubt_time": "5", "turn_time": 40}, 3)
+    assert s == {"length": "short", "doubt_time": 5, "turn_time": 40}
+    for bad in ({"length": "x"}, {"length": []}, {"doubt_time": 4}, {"turn_time": "x"}):
+        expect_error(lambda: puffed.update_settings(s, bad, 3), f"잘못된 설정 허용 {bad}")
+    assert puffed.lobby_view(s, 1)["errors"] and puffed.lobby_view(s, 7)["errors"] and not puffed.lobby_view(s, 4)["errors"]
+    expect_error(lambda: puffed.create(players(1), puffed.default_settings()), "1명 시작")
+    expect_error(lambda: puffed.create(players(3), {"doubt_time": 2}), "없는 설정")
+
+    def new(n=3, **kw):
+        clock = FakeClock()
+        g = puffed.create(players(n), {"length": "normal", "doubt_time": 3, "turn_time": 0, **kw}, rng=random.Random(4), clock=clock)
+        i = g.order.index(g.turn)
+        return g, clock, g.order[i:] + g.order[:i]
+
+    # 부르기 순서, 의심할 시간, 남의 차례
+    g, clock, (a, b, c) = new()
+    g.hands[a] = [card(901, 0, 2), card(902, 1, 9), card(903, 2, 5)]
+    g.hands[b] = [card(911, 0, 10), card(912, 1, 3)]
+    g.hands[c] = [card(921, 2, 1), card(922, None, "*")]
+    assert g.legal() == {"suits": [0, 1, 2], "nums": [1, 2, 3]}
+    for bad in ({"card": 901, "s": 0, "n": 4}, {"card": 901, "s": 3, "n": 1}, {"card": 911, "s": 0, "n": 1},
+                {"card": 901, "s": 0}, {"card": 901, "s": 0, "n": True}, {"card": 901, "s": [0], "n": 1}):
+        expect_error(lambda: g.act(a, "play", bad), f"잘못된 내기 {bad}")
+    expect_error(lambda: g.act(b, "play", {"card": 911, "s": 0, "n": 1}), "남의 차례에 냄")
+    expect_error(lambda: g.act(b, "doubt", {"trait": "n", "seq": 0}), "빈 더미 의심")
+    g.act(a, "play", {"card": 902, "s": 0, "n": 2})                # 쌀 9 를 '옥수수 2'로 거짓말
+    assert g.turn == b and g.legal() == {"suits": [0], "nums": list(range(3, 11))}
+    assert g.view_for(a)["my_top"]["id"] == 902 and g.view_for(b)["my_top"] is None and "쌀" not in g.log[-1]
+    assert g.view_for(b)["open_in"] == 3 and not g.view_for(a)["can_doubt"] and g.view_for(c)["can_doubt"]
+    expect_error(lambda: g.act(b, "play", {"card": 911, "s": 0, "n": 10}), "의심할 시간에 덮음")
+    expect_error(lambda: g.act(a, "doubt", {"trait": "n", "seq": 1}), "자기 카드 의심")
+    expect_error(lambda: g.act(c, "doubt", {"seq": 1}), "무엇을 의심하는지 안 고름")
+    expect_error(lambda: g.act(c, "trust", {"seq": 1}), "마지막 카드가 아닌데 믿기")
+    clock.t += 3
+    expect_error(lambda: g.act(b, "play", {"card": 911, "s": 1, "n": 10}), "다른 재료로 부름")
+    g.act(b, "play", {"card": 911, "s": 0, "n": 10})
+    expect_error(lambda: g.act(c, "doubt", {"trait": "n", "seq": 1}), "이미 덮인 카드 의심")
+    assert g.legal() == {"suits": [0], "nums": [1, 2, 3]}           # 10 다음에는 다시 1~3
+    # 쉬어도 맨 위 카드는 계속 의심 가능, 쉬는 건 바로 가능
+    before = len(g.deck)
+    g.act(c, "pass", {})
+    assert len(g.hands[c]) == 3 and len(g.deck) == before - 1 and g.turn == a and g.view_for(c)["can_doubt"]
+    g.act(c, "doubt", {"trait": "n", "seq": 2})                     # 진짜 10 → 의심한 c가 짐
+    r = g.result
+    assert r["honest"] and r["winner"] == b and r["loser"] == c and r["pile"] == 2 and g.won[b] == 2
+    assert len(g.hands[c]) == 5 and g.phase == "reveal" and g.turn == c and g.view_for(a)["result"]["card"]["id"] == 911
+    expect_error(lambda: g.act(a, "doubt", {"trait": "n", "seq": 2}), "이미 끝난 의심")
+    expect_error(lambda: g.act(a, "skip", {"is_host": False}), "방장 아닌데 넘김")
+    g.act(a, "skip", {"is_host": True})
+    assert g.phase == "play" and g.turn == c and g.legal()["nums"] == [1, 2, 3]
+
+    # 뻥을 잡음: 고른 특징만 확인, 낸 사람이 2장 뽑고 다시 시작
+    g.act(c, "play", {"card": 921, "s": 1, "n": 1})                 # 땅콩 1 을 '쌀 1'로
+    g.act(a, "doubt", {"trait": "s", "seq": 3})                     # 차례인 사람도 의심 가능
+    assert not g.result["honest"] and g.won[a] == 1 and g.turn == c and len(g.hands[c]) == 6
+    g.act(a, "skip", {"is_host": True})
+    g.act(c, "play", {"card": 922, "s": 1, "n": 3})                 # 숫자 만능: 숫자를 의심하면 진짜
+    g.act(b, "doubt", {"trait": "n", "seq": 4})
+    assert g.result["honest"] and g.won[c] == 1 and g.turn == b
+
+    # 마지막 카드: 모두 믿으면 황금 뻥튀기 + 6장, 더미는 이어짐
+    g, clock, (a, b, c) = new()
+    g.hands[a] = [card(901, 0, 9)]
+    g.act(a, "play", {"card": 901, "s": 2, "n": 3})
+    assert g.phase == "last" and g.turn is None
+    expect_error(lambda: g.act(b, "play", {"card": g.hands[b][0]["id"], "s": 2, "n": 4}), "대답 전에 덮음")
+    expect_error(lambda: g.act(b, "pass", {}), "대답 전에 쉼")
+    g.act(b, "trust", {"seq": 1})
+    expect_error(lambda: g.act(b, "doubt", {"trait": "n", "seq": 1}), "믿은 뒤 의심")
+    assert g.phase == "last" and g.trusted == [b] and not g.view_for(b)["can_doubt"]
+    g.act(c, "trust", {"seq": 1})
+    assert g.trophies[a] == 1 and len(g.hands[a]) == 6 and g.phase == "play" and g.turn == b and len(g.stack) == 1
+    assert g.legal()["suits"] == [2] and g.score(a) == 10 - 6
+    # 마지막 카드를 의심했는데 진짜 → 더미 + 황금 뻥튀기, 두 번째면 바로 승리
+    g.turn, g.hands[a], g.open_at = a, [card(905, 2, 8)], None
+    g.won[b] = 50
+    g.act(a, "play", {"card": 905, "s": 2, "n": 8})
+    g.act(c, "doubt", {"trait": "n", "seq": 2})
+    assert g.phase == "end" and g.instant and g.winners == [a] and g.trophies[a] == 2 and g.won[a] == 2
+    assert [r["pid"] for r in g.ranking] == [a, b, c] and g.ranking[0]["score"] == 22 and len(g.hands[c]) == 8
+    expect_error(lambda: g.act(b, "pass", {}), "끝난 뒤 행동")
+
+    # 마지막 카드가 뻥이면 황금 뻥튀기 없이 2장 뽑고 계속 / 시간이 지나면 믿은 것으로
+    g, clock, (a, b, c) = new()
+    g.hands[a] = [card(901, 0, 9)]
+    g.act(a, "play", {"card": 901, "s": 2, "n": 3})
+    g.act(b, "doubt", {"trait": "s", "seq": 1})
+    assert g.trophies[a] == 0 and len(g.hands[a]) == 2 and g.turn == a and g.won[b] == 1 and not g.result["trophy"]
+    clock.t += puffed.REVEAL_TIME
+    g.tick()
+    g.hands[a] = [card(902, 0, 1)]
+    g.trophies[b] = g.trophies[c] = 1
+    g.act(a, "play", {"card": 902, "s": 0, "n": 1})
+    clock.t += puffed.LAST_WAIT
+    g.tick()                                                         # 세 번째 황금 뻥튀기 → 끝
+    assert g.phase == "end" and not g.instant and g.trophies[a] == 1 and g.winners == [a]   # a 10 · b 11−6 · c 10−6
+
+    # '장사 끝': 뽑을 카드가 떨어지면 바로 끝. 동점이면 공동 승리
+    g, clock, (a, b) = new(2, turn_time=20)
+    g.deck = g.deck[:2]
+    clock.t += 20
+    g.tick()                                                         # 시간 초과 → 쉬기
+    assert "시간 초과" in g.log[-2] and len(g.hands[a]) == 7 and g.turn == b
+    g.act(b, "pass", {})
+    assert g.phase == "end" and g.winners == sorted([a, b], key=g.order.index) and g.ranking[1]["place"] == 1
+    g, clock, (a, b) = new(2)
+    g.deck = g.deck[:1]
+    g.act(a, "play", {"card": g.hands[a][0]["id"], "s": 0, "n": 1})
+    g.act(b, "doubt", {"trait": "n", "seq": 1})
+    assert g.phase == "end" and g.result["drawn"] == 1 and sum(g.won.values()) == 1 and "장사 끝" in g.view_for(a)["why"]
+    print("  [뻥튀기 장수] 카드 100장 · 만능 · 설정 · 부르기 순서 · 의심할 시간 · 숫자/재료 의심 · 쉬기 · 덮인 카드 · "
+          "마지막 카드 · 황금 뻥튀기 · 장사 끝 · 동점 확인")
+
+
+# ===========================================================================
 # 서버
 # ===========================================================================
 
@@ -3703,8 +3919,29 @@ def test_server_flow():
     assert g12.cards[st["turn"]] and g12.chips[st["turn"]] == 12
     server.api_action({"room": code12, "pid": host12, "type": "abort"})
     assert room12.game is None
+
+    # --- 뻥튀기 장수 방 ---
+    res = server.api_create({"name": "장수", "game": "puffed"})
+    code13, host13 = res["room"], res["pid"]
+    room13 = server.ROOMS[code13]
+    guest13 = server.api_join({"room": code13, "name": "손님"})["pid"]
+    server.api_action({"room": code13, "pid": host13, "type": "settings", "length": "short", "doubt_time": 0})
+    assert server.api_state(code13, guest13)["lobby"] == {"length": "short", "doubt_time": 0, "turn_time": 0, "draws": 20, "errors": []}
+    server.api_action({"room": code13, "pid": host13, "type": "start"})
+    g13 = room13.game
+    p13 = g13.turn
+    q13 = guest13 if p13 == host13 else host13
+    server.api_action({"room": code13, "pid": p13, "type": "play", "card": g13.hands[p13][0]["id"], "s": 1, "n": 2})
+    st = server.api_state(code13, q13)["game"]
+    assert st["turn"] == q13 and st["can_doubt"] and st["stack"] == [{"pid": p13, "s": 1, "n": 2, "seq": 1}] and st["my_top"] is None
+    server.api_action({"room": code13, "pid": q13, "type": "doubt", "trait": "s", "seq": 1})
+    assert server.api_state(code13, p13)["game"]["phase"] == "reveal"
+    server.api_action({"room": code13, "pid": host13, "type": "skip"})
+    assert g13.phase == "play" and g13.turn == g13.result["loser"]
+    server.api_action({"room": code13, "pid": host13, "type": "abort"})
+    assert room13.game is None
     print("  [서버] 게임 목록 · 방 생성(게임별) · 참가 · 설정 · 시작 · 재접속 · 진행 · 재시작 · 중단 · 그림 받기 · 시간 종료 · "
-          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 · 카지노 · 허풍 · 개미굴 · 감자 확인")
+          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 · 카지노 · 허풍 · 개미굴 · 감자 · 뻥튀기 확인")
 
 
 if __name__ == "__main__":
@@ -3720,6 +3957,7 @@ if __name__ == "__main__":
     test_bluff_rules()
     test_tunnel_rules()
     test_potato_rules()
+    test_puffed_rules()
     test_server_flow()
     test_http_big_drawing()
     test_http_live_updates()
@@ -3731,6 +3969,7 @@ if __name__ == "__main__":
     test_bluff_all_setups()
     test_tunnel_all_setups()
     test_potato_all_setups()
+    test_puffed_all_setups()
     test_bell_all_setups()
     test_relay_all_setups()
     test_cipher_all_setups()

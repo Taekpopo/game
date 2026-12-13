@@ -4,7 +4,7 @@
 예)      python tools/bots.py ABCD 6
 지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher), 그림 릴레이(relay), 딱 다섯(bell), 비밀 금고(vault),
           빈틈없이(puzzle), 유령 탈출(ghost), 짝꿍 그림(spot), 주사위 카지노(casino), 허풍 주사위(bluff),
-          개미굴 스파이(tunnel), 뜨거운 감자(potato)
+          개미굴 스파이(tunnel), 뜨거운 감자(potato), 뻥튀기 장수(puffed)
 """
 import argparse
 import json
@@ -309,9 +309,36 @@ def play_potato(act, pid, g):
     act(type="take" if take else "pass")
 
 
+def play_puffed(act, pid, g):
+    """되도록 솔직하게 내고, 숫자가 클수록 더 자주 의심한다."""
+    hand = g["hand"]
+    if g["can_doubt"]:
+        top = g["stack"][-1]
+        seen = sum(1 for c in hand if c["s"] == top["s"] and c["n"] == top["n"])
+        chance = 0.02 + 0.012 * top["n"] + 0.1 * seen + (0.15 if g["phase"] == "last" else 0)
+        if random.random() < chance:
+            act(type="doubt", trait=random.choice("nns"), seq=top["seq"])
+            return
+        if g["phase"] == "last" and random.random() < 0.5:
+            act(type="trust", seq=top["seq"])
+            return
+    if g["phase"] != "play" or g["turn"] != pid or g["open_in"] or random.random() < 0.3:
+        return
+    suits, nums = g["legal"]["suits"], g["legal"]["nums"]
+    true = [c for c in hand if (c["s"] in suits or c["s"] == "*") and (c["n"] in nums or c["n"] == "*")]
+    if not true and random.random() < 0.35:
+        act(type="pass")
+        return
+    c = min(true, key=lambda c: c["n"]) if true else random.choice(hand)
+    s = c["s"] if c["s"] in suits else random.choice(suits)
+    n = c["n"] if c["n"] in nums else random.choice(nums[:3])
+    act(type="play", card=c["id"], s=s, n=n)
+
+
 PLAYERS = {"traitors": play_traitors, "cipher": play_cipher, "relay": play_relay, "bell": play_bell,
            "vault": play_vault, "puzzle": play_puzzle, "ghost": play_ghost, "spot": play_spot,
-           "casino": play_casino, "bluff": play_bluff, "tunnel": play_tunnel, "potato": play_potato}
+           "casino": play_casino, "bluff": play_bluff, "tunnel": play_tunnel, "potato": play_potato,
+           "puffed": play_puffed}
 
 
 def main():
