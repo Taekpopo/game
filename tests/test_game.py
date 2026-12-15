@@ -11,6 +11,8 @@
   - 짝꿍 그림:    모으기/털어내기 × 카드 수 3가지 × 1~8명 (정답·오답·반응 시간 판정)
   - 개미굴 스파이: 3~10명 × 뽑기 버튼 규칙 on/off × 1~3라운드 (굴 잇기·다침·정찰·무너뜨리기·뽑기 놓침)
   - 뜨거운 감자:  2~7명 × 빼는 감자 수 × 얼음 숨기기 on/off
+  - 뻥튀기 장수:  2~6명 × 게임 길이 × 의심할 시간 × 차례 제한 시간
+  - 보물 지도:    2~12명 × 팀 고르기 무작위 × 대결/협동 × 차례 제한 시간 (선장 지도는 선장에게만)
 무작위 게임을 끝까지 돌리며 규칙과 정보 공개 범위를 검증한다.
 """
 import collections
@@ -29,7 +31,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import server  # noqa: E402
 from games import GAMES, GameError  # noqa: E402
-from games import bell, bluff, casino, cipher, ghost, potato, puffed, puzzle, relay, spot, tunnel, vault  # noqa: E402
+from games import bell, bluff, casino, cipher, ghost, potato, puffed, puzzle, relay, spot, treasure, tunnel, vault  # noqa: E402
+from games.treasure_words import WORDS as TREASURE_WORDS  # noqa: E402
 from games.traitors import (EVIL, GOOD, MISSION_SIZES, OPTIONAL_ROLES, ROLE_INFO,  # noqa: E402
                             TEAM_COUNTS, Game, fails_needed, validate_setup)
 
@@ -3481,6 +3484,296 @@ def test_puffed_rules():
 
 
 # ===========================================================================
+# 보물 지도
+# ===========================================================================
+
+def treasure_layout(g, first="red", words=None):
+    """판을 정해 둔다: 0~8 먼저 팀 보물 · 9~16 나중 팀 보물 · 17~23 빈 땅 · 24 해골."""
+    second = treasure.other(first)
+    g.first = first
+    g.board = list(words or []) + [f"W{i}" for i in range(len(words or []), 25)]
+    g.key = [first] * 9 + [second] * 8 + ["sand"] * 7 + ["skull"]
+    g.open = [False] * 25
+    g.need = {first: 9, second: 8}
+    g.turns = 0
+    g._start_clue(first)
+
+
+def treasure_new(n, layout=None, turn_time=0, coop=False):
+    """n명 게임을 만들고 팀을 정해 시작한다.
+    대결: p0 붉은 선장 · p1 붉은 선원 · p2 푸른 선장 · p3 푸른 선원 (그 뒤는 번갈아 선원). 협동: 모두 붉은 팀, p0 선장."""
+    clock = FakeClock()
+    g = treasure.create(players(n), {"turn_time": turn_time}, rng=random.Random(5), clock=clock)
+    for i, p in enumerate(g.order):
+        t = "red" if coop or i in (0, 1) or (i >= 4 and i % 2 == 0) else "blue"
+        g.act(p, "pick", {"team": t, "role": "captain" if i == 0 or (i == 2 and not coop) else "crew"})
+    g.act("p0", "begin", {"is_host": True})
+    treasure_layout(g, "red", layout)
+    return g, clock
+
+
+def play_treasure_game(n, turn_time, rng):
+    clock = FakeClock()
+    g = treasure.create(players(n), {"turn_time": turn_time}, rng=random.Random(rng.random()), clock=clock)
+    for _ in range(rng.randint(0, 8)):                                   # 각자 마음대로 팀 고르기
+        g.act(rng.choice(g.order), "pick", {"team": rng.choice(treasure.TEAMS), "role": rng.choice(treasure.ROLES)})
+    if g.setup_errors():
+        expect_error(lambda: g.act(g.order[0], "begin", {"is_host": True}), "팀 구성이 잘못됐는데 시작")
+        g.act(g.order[0], "shuffle", {"is_host": True})
+    assert not g.setup_errors(), g.setup_errors()
+    g.act(g.order[0], "begin", {"is_host": True})
+    assert g.mode == ("versus" if len({g.team[p] for p in g.order}) == 2 else "coop")
+    assert sorted(g.key) == sorted([g.first] * 9 + [treasure.other(g.first)] * 8 + ["sand"] * 7 + ["skull"])
+    assert len(set(g.board)) == 25
+    steps = 0
+    while g.phase != "end":
+        steps += 1
+        assert steps < 1000, "끝나지 않음"
+        for p in g.order:
+            v = g.view_for(p)
+            json.dumps(v)
+            assert (v["key"] is not None) == (g.role[p] == "captain"), "선장이 아닌데 지도가 보임"
+            assert all(c["open"] == (g.key[i] if g.open[i] else None) for i, c in enumerate(v["board"]))
+        assert all(g.left_of(t) > 0 for t in treasure.TEAMS)
+        t = g.turn_team
+        cap = g.captain(g.first if g.phase == "cover" else t)
+        crew = [p for p in g.order if g.team[p] == t and g.role[p] == "crew"]
+        if turn_time and rng.random() < 0.05:
+            before = (g.phase, g.turn_team)
+            clock.t += turn_time
+            g.tick()
+            assert (g.phase, g.turn_team) != before or g.mode == "coop"
+            continue
+        if g.phase == "clue":
+            for p in crew + [q for q in g.order if g.team[q] != t]:
+                expect_error(lambda: g.act(p, "clue", {"word": "모험", "num": 1}), "선장이 아닌데 힌트")
+            g.act(cap, "clue", {"word": f"힌트{rng.randint(0, 99)}", "num": rng.choice([0, 1, 2, 3, "inf", "2"])})
+            assert g.phase == "guess"
+        elif g.phase == "guess":
+            expect_error(lambda: g.act(cap, "dig", {"idx": g.open.index(False)}), "선장이 팜")
+            p = rng.choice(crew)
+            if g.dug and rng.random() < 0.25:
+                g.act(p, "stop", {})
+                assert g.phase in ("clue", "cover") and (g.turn_team != t or g.mode == "coop")
+                continue
+            closed = [i for i in range(25) if not g.open[i]]
+            own = [i for i in closed if g.key[i] == t]
+            i = rng.choice(own) if own and rng.random() < 0.6 else rng.choice(closed)
+            left, kind = g.left, g.key[i]
+            if rng.random() < 0.3:
+                g.act(p, "mark", {"idx": i})
+                assert g.view_for(g.order[0])["marks"][p] == i
+            g.act(p, "dig", {"idx": i})
+            assert g.open[i] and g.marks.get(p) != i
+            if g.phase == "end":
+                continue
+            if kind == t and (left is None or left > 1):
+                assert g.phase == "guess" and g.left == (None if left is None else left - 1)
+            else:
+                assert g.phase in ("clue", "cover"), "틀렸거나 다 팠는데 차례가 안 끝남"
+        elif g.phase == "cover":
+            ai = treasure.other(g.first)
+            g.act(cap, "cover", {"idx": rng.choice([i for i in range(25) if not g.open[i] and g.key[i] == ai])})
+    if "해골" in g.why:
+        skull_team = next(c["team"] for c in reversed(g.clues) if c["digs"] and c["digs"][-1]["kind"] == "skull")
+        assert g.winner == treasure.other(skull_team)
+    else:
+        assert g.left_of(g.winner) == 0
+    assert g.winners == [p for p in g.order if g.team[p] == g.winner]
+    assert all(g.view_for(p)["key"] == g.key for p in g.order), "끝난 뒤 지도가 공개되지 않음"
+    return g
+
+
+def test_treasure_all_setups():
+    rng = random.Random(9)
+    games, ends = 0, collections.Counter()
+    for n in range(2, 13):
+        for turn_time in (0, 60):
+            for _ in range(30):
+                g = play_treasure_game(n, turn_time, rng)
+                games += 1
+                won = g.mode == "versus" or g.winner == g.first
+                ends[(g.mode, "skull" if "해골" in g.why else "win" if won else "lose")] += 1
+    for k in (("versus", "win"), ("versus", "skull"), ("coop", "win"), ("coop", "lose"), ("coop", "skull")):
+        assert ends[k], f"나오지 않은 끝: {k} {dict(ends)}"
+    print(f"  [보물 지도] {games}판 (2~12명 × 팀 고르기 무작위 × 차례 시간) 끝까지 진행 · 지도 비밀 · 파기 횟수 · 끝 조건 확인 "
+          f"(대결 {ends[('versus', 'win')]}+해골 {ends[('versus', 'skull')]} · 협동 승 {ends[('coop', 'win')]}"
+          f"/패 {ends[('coop', 'lose')] + ends[('coop', 'skull')]})")
+
+
+def test_treasure_rules():
+    assert len(TREASURE_WORDS) >= 400 and len(set(TREASURE_WORDS)) == len(TREASURE_WORDS), "낱말이 적거나 겹침"
+    assert all(1 <= len(w) <= 4 and w.strip() == w and not any(c.isspace() or c.isdigit() for c in w) for w in TREASURE_WORDS)
+    s = treasure.default_settings()
+    assert s == {"turn_time": 0}
+    treasure.update_settings(s, {"turn_time": "90"}, 4)
+    assert s == {"turn_time": 90}
+    for bad in ({"turn_time": 30}, {"turn_time": "x"}, {"turn_time": None}):
+        expect_error(lambda: treasure.update_settings(s, bad, 4), f"잘못된 설정 허용 {bad}")
+    assert treasure.lobby_view(s, 1)["errors"] and treasure.lobby_view(s, 13)["errors"]
+    assert all(not treasure.lobby_view(s, n)["errors"] for n in range(2, 13))
+    expect_error(lambda: treasure.create(players(1), treasure.default_settings()), "1명 시작")
+    expect_error(lambda: treasure.create(players(4), {"turn_time": 7}), "없는 설정")
+
+    # --- 팀 정하기: 기본은 무작위, 각자 고르기, 선장 바꾸기, 방장만 시작 ---
+    mem = treasure.default_settings()
+    g = treasure.create(players(5), mem, rng=random.Random(1))
+    assert g.phase == "team" and not g.setup_errors() and g.view_for("p0")["board"] is None
+    assert sorted(len(g._members(t)) for t in treasure.TEAMS) == [2, 3] and all(g.captain(t) for t in treasure.TEAMS)
+    assert treasure.create(players(3), {}, rng=random.Random(1)).team == {"p0": "red", "p1": "red", "p2": "red"}
+    for p in g.order:
+        g.act(p, "pick", {"team": "red" if p in ("p0", "p1", "p4") else "blue", "role": "crew"})
+    assert any("선장" in e for e in g.setup_errors())
+    expect_error(lambda: g.act("p0", "begin", {"is_host": True}), "선장 없이 시작")
+    g.act("p0", "pick", {"team": "red", "role": "captain"})
+    g.act("p2", "pick", {"team": "blue", "role": "captain"})
+    assert not g.setup_errors()
+    g.act("p3", "pick", {"team": "red", "role": "crew"})                  # 푸른 팀에 선장만 남음
+    assert any("선원" in e for e in g.setup_errors())
+    g.act("p3", "pick", {"team": "blue", "role": "crew"})
+    g.act("p1", "pick", {"team": "red", "role": "captain"})               # 선장을 빼앗으면 원래 선장은 선원
+    assert g.role["p1"] == "captain" and g.role["p0"] == "crew"
+    g.act("p0", "pick", {"team": "red", "role": "captain"})
+    for bad in ({"team": "green", "role": "crew"}, {"team": "red", "role": "king"}, {}):
+        expect_error(lambda: g.act("p1", "pick", bad), f"잘못된 팀 고르기 {bad}")
+    expect_error(lambda: g.act("p1", "begin", {"is_host": False}), "방장 아닌데 시작")
+    expect_error(lambda: g.act("p1", "shuffle", {"is_host": False}), "방장 아닌데 섞기")
+    g.act("p0", "begin", {"is_host": True})
+    assert g.phase == "clue" and g.mode == "versus" and g.turn_team == g.first
+    assert g.view_for("p1")["left"] == {g.first: 9, treasure.other(g.first): 8} and len(g.view_for("p1")["board"]) == 25
+    assert mem["teams"] == {"p0": ["red", "captain"], "p1": ["red", "crew"], "p2": ["blue", "captain"],
+                            "p3": ["blue", "crew"], "p4": ["red", "crew"]}
+    assert "teams" not in treasure.lobby_view(mem, 5)
+    expect_error(lambda: g.act("p1", "pick", {"team": "blue", "role": "crew"}), "시작 뒤 팀 바꾸기")
+    g2 = treasure.create(players(5), mem, rng=random.Random(2))           # 다음 판은 지난 팀 그대로
+    assert {p: [g2.team[p], g2.role[p]] for p in g2.order} == mem["teams"]
+    g3 = treasure.create(players(6), mem, rng=random.Random(2))           # 새로 온 사람은 적은 팀 선원으로
+    assert g3.team["p5"] == "blue" and g3.role["p5"] == "crew" and not g3.setup_errors()
+
+    # --- 힌트: 이번 차례 선장만, 한 단어, 판 낱말과 겹치지 않게, 숫자 0~9·∞ ---
+    g, clock = treasure_new(4, ["바다", "눈", "고양이"])                    # p0·p2 선장, p1·p3 선원, 붉은 팀 먼저
+    assert g.view_for("p1")["key"] is None and g.view_for("p0")["key"] == g.key and g.view_for("p2")["key"] == g.key
+    assert g.view_for("p1")["board"][0] == {"w": "바다", "open": None}
+    expect_error(lambda: g.act("p1", "clue", {"word": "물", "num": 1}), "선원이 힌트")
+    expect_error(lambda: g.act("p2", "clue", {"word": "물", "num": 1}), "남의 차례에 힌트")
+    expect_error(lambda: g.act("p1", "dig", {"idx": 0}), "힌트 전에 팜")
+    for bad in ({"word": "", "num": 1}, {"word": "  ", "num": 1}, {"word": "푸른 물", "num": 1}, {"word": "가" * 13, "num": 1},
+                {"word": "123", "num": 1}, {"word": "바다", "num": 1}, {"word": "푸른바다", "num": 1}, {"word": "고양", "num": 1},
+                {"word": "눈", "num": 1}, {"word": "물", "num": 10}, {"word": "물", "num": -1}, {"word": "물", "num": True},
+                {"word": "물", "num": "x"}, {"word": "물"}, {"word": ["물"], "num": 1}):
+        expect_error(lambda: g.act("p0", "clue", bad), f"잘못된 힌트 허용 {bad}")
+    assert g.clash("눈사람") is None and g.clash("바닷가") is None and g.clash("BADA") is None
+    g.act("p0", "clue", {"word": " 바닷가 ", "num": "2"})
+    v = g.view_for("p3")
+    assert g.phase == "guess" and v["clue"] == {"word": "바닷가", "num": 2} and v["guesses_left"] == 3 and "바닷가" in g.log[-1]
+
+    # --- 파기: 선원만, 이름표, N+1번, 빈 땅·상대 보물은 차례 끝 ---
+    expect_error(lambda: g.act("p0", "dig", {"idx": 3}), "선장이 팜")
+    expect_error(lambda: g.act("p3", "dig", {"idx": 3}), "상대 팀이 팜")
+    expect_error(lambda: g.act("p1", "stop", {}), "한 번도 안 파고 멈춤")
+    for bad in ({"idx": 25}, {"idx": "3"}, {"idx": True}, {}):
+        expect_error(lambda: g.act("p1", "dig", bad), f"잘못된 칸 {bad}")
+    g.act("p1", "mark", {"idx": 3})
+    assert g.view_for("p2")["marks"] == {"p1": 3}
+    g.act("p1", "mark", {"idx": None})
+    assert g.marks == {}
+    g.act("p1", "mark", {"idx": 4})
+    expect_error(lambda: g.act("p3", "mark", {"idx": 4}), "상대 팀이 이름표")
+    g.act("p1", "dig", {"idx": 3})
+    assert g.phase == "guess" and g.left == 2 and g.marks == {"p1": 4} and g.left_of("red") == 8
+    expect_error(lambda: g.act("p1", "dig", {"idx": 3}), "판 곳을 또 팜")
+    g.act("p1", "dig", {"idx": 4})
+    assert g.marks == {}
+    g.act("p1", "dig", {"idx": 5})                                         # 2 → 3번째에서 끝
+    assert g.phase == "clue" and g.turn_team == "blue" and len(g.clues[0]["digs"]) == 3
+    assert g.view_for("p3")["clues"][0]["digs"][0] == {"idx": 3, "w": "W3", "kind": "red", "by": "p1"}
+    g.act("p2", "clue", {"word": "물결", "num": 0})                        # 0 → 제한 없음
+    assert g.left is None
+    g.act("p3", "dig", {"idx": 9})
+    assert g.phase == "guess" and g.left_of("blue") == 7
+    g.act("p3", "dig", {"idx": 17})                                        # 빈 땅
+    assert g.phase == "clue" and g.turn_team == "red"
+    g.act("p0", "clue", {"word": "산", "num": "inf"})
+    assert g.left is None and g.view_for("p1")["clue"]["num"] is None
+    g.act("p1", "dig", {"idx": 10})                                        # 상대 보물: 상대 것으로, 차례 끝
+    assert g.phase == "clue" and g.turn_team == "blue" and g.left_of("blue") == 6
+    g.act("p2", "clue", {"word": "숲", "num": 1})
+    g.act("p3", "dig", {"idx": 11})
+    g.act("p3", "stop", {})
+    assert g.phase == "clue" and g.turn_team == "red"
+
+    # --- 끝: 해골 · 우리 보물 다 찾기 · 상대가 우리 마지막 보물을 파 줌 ---
+    g, clock = treasure_new(4)
+    g.act("p0", "clue", {"word": "물", "num": 1})
+    g.act("p1", "dig", {"idx": 24})
+    assert g.phase == "end" and g.winner == "blue" and g.winners == ["p2", "p3"] and "해골" in g.why
+    assert g.view_for("p1")["key"] == g.key and g.view_for("p3")["reason"] == "푸른 해적단 승리!"
+    expect_error(lambda: g.act("p0", "clue", {"word": "물", "num": 1}), "끝난 뒤 행동")
+    g, clock = treasure_new(4)
+    for i in range(8):
+        g.open[i] = True
+    g.act("p0", "clue", {"word": "물", "num": 1})
+    g.act("p1", "dig", {"idx": 8})
+    assert g.phase == "end" and g.winner == "red" and "모두 찾았" in g.why
+    g, clock = treasure_new(4)
+    for i in range(9, 16):
+        g.open[i] = True
+    g.act("p0", "clue", {"word": "물", "num": 1})
+    g.act("p1", "dig", {"idx": 16})
+    assert g.phase == "end" and g.winner == "blue" and "실수로" in g.why
+
+    # --- 시간: 힌트·파기 시간이 지나면 차례가 넘어감, 방장 넘기기 ---
+    g, clock = treasure_new(4, turn_time=60)
+    assert g.view_for("p1")["turn_left"] == 60
+    clock.t += 59
+    g.tick()
+    assert g.phase == "clue" and g.turn_team == "red"
+    clock.t += 1
+    g.tick()
+    assert g.phase == "clue" and g.turn_team == "blue" and "시간" in g.log[-1]
+    g.act("p2", "clue", {"word": "물", "num": 2})
+    clock.t += 60
+    g.tick()                                                               # 한 번도 안 팠어도 차례 끝
+    assert g.phase == "clue" and g.turn_team == "red"
+    expect_error(lambda: g.act("p1", "skip", {"is_host": False}), "방장 아닌데 넘김")
+    g.act("p0", "skip", {"is_host": True})
+    assert g.turn_team == "blue" and "방장" in g.log[-1]
+
+    # --- 협동 모드: 차례가 끝나면 선장이 상대 보물을 치움 ---
+    g, clock = treasure_new(3, coop=True, turn_time=60)
+    assert g.mode == "coop" and g.need == {"red": 9, "blue": 8}
+    g.act("p0", "clue", {"word": "물", "num": 1})
+    g.act("p1", "dig", {"idx": 17})                                        # 빈 땅 → 상대 차례
+    assert g.phase == "cover" and g.turn_team == "red" and g.view_for("p0")["turn_left"] == 60
+    expect_error(lambda: g.act("p1", "cover", {"idx": 9}), "선원이 치움")
+    expect_error(lambda: g.act("p0", "cover", {"idx": 0}), "우리 보물을 치움")
+    expect_error(lambda: g.act("p0", "cover", {"idx": 17}), "판 곳을 치움")
+    g.act("p0", "cover", {"idx": 9})
+    assert g.phase == "clue" and g.open[9] and g.left_of("blue") == 7 and g.turns == 2
+    g.act("p0", "clue", {"word": "물", "num": 1})
+    g.act("p2", "dig", {"idx": 0})
+    g.act("p2", "stop", {})
+    clock.t += 60
+    g.tick()                                                               # 치울 시간이 지나면 아무거나
+    assert g.phase == "clue" and g.left_of("blue") == 6
+    for i in range(10, 16):                                                # 상대 보물이 16번 하나만 남게
+        g.open[i] = True
+    g.act("p0", "clue", {"word": "물", "num": 1})
+    g.act("p1", "dig", {"idx": 18})
+    g.act("p0", "cover", {"idx": 16})                                      # 상대 보물이 다 치워짐 → 패배
+    assert g.phase == "end" and g.winner == "blue" and g.winners == [] and g.reason == "아쉽게 졌어요." and g.score is None
+    g, clock = treasure_new(2, coop=True)
+    for i in range(8):
+        g.open[i] = True
+    g.open[9] = True
+    g.act("p0", "clue", {"word": "물", "num": 1})
+    g.act("p1", "dig", {"idx": 8})
+    assert g.phase == "end" and g.winner == "red" and g.winners == ["p0", "p1"] and g.score == 7 and "7개" in g.reason
+    print("  [보물 지도] 낱말 · 설정 · 팀 고르기 · 선장 바꾸기 · 지난 팀 이어 쓰기 · 힌트 검사 · 지도 비밀 · 이름표 · N+1번 · "
+          "0·∞ · 빈 땅/상대 보물/해골 · 승리 조건 · 시간 초과 · 방장 넘기기 · 협동 모드 확인")
+
+
+# ===========================================================================
 # 서버
 # ===========================================================================
 
@@ -3940,8 +4233,44 @@ def test_server_flow():
     assert g13.phase == "play" and g13.turn == g13.result["loser"]
     server.api_action({"room": code13, "pid": host13, "type": "abort"})
     assert room13.game is None
+
+    # --- 보물 지도 방 ---
+    res = server.api_create({"name": "선장님", "game": "treasure"})
+    code14, host14 = res["room"], res["pid"]
+    room14 = server.ROOMS[code14]
+    p14 = [host14] + [server.api_join({"room": code14, "name": nm})["pid"] for nm in ("갑판장", "항해사", "요리사")]
+    server.api_action({"room": code14, "pid": host14, "type": "settings", "turn_time": "90"})
+    assert server.api_state(code14, p14[1])["lobby"] == {"turn_time": 90, "errors": []}
+    expect_error(lambda: server.api_action({"room": code14, "pid": p14[1], "type": "settings", "turn_time": 60}), "방장 아닌데 설정")
+    server.api_action({"room": code14, "pid": host14, "type": "start"})
+    g14 = room14.game
+    assert server.api_state(code14, p14[2])["game"]["phase"] == "team"
+    for p, t, r in zip(p14, ("red", "red", "blue", "blue"), ("captain", "crew", "captain", "crew")):
+        server.api_action({"room": code14, "pid": p, "type": "pick", "team": t, "role": r})
+    expect_error(lambda: server.api_action({"room": code14, "pid": p14[1], "type": "begin", "is_host": True}), "방장 사칭 시작")
+    server.api_action({"room": code14, "pid": host14, "type": "begin"})
+    for p in p14:
+        st = server.api_state(code14, p)["game"]
+        assert st["phase"] == "clue" and (st["key"] == g14.key if g14.role[p] == "captain" else st["key"] is None)
+        assert "key" not in json.dumps(st["board"])
+    t14 = g14.turn_team
+    cap14 = g14.captain(t14)
+    crew14 = next(p for p in p14 if g14.team[p] == t14 and p != cap14)
+    server.api_action({"room": code14, "pid": cap14, "type": "clue", "word": "모험", "num": 1})
+    own = g14.key.index(t14)
+    server.api_action({"room": code14, "pid": crew14, "type": "mark", "idx": own})
+    assert server.api_state(code14, host14)["game"]["marks"] == {crew14: own}
+    server.api_action({"room": code14, "pid": crew14, "type": "dig", "idx": own})
+    st = server.api_state(code14, p14[3])["game"]
+    assert st["board"][own]["open"] == t14 and st["guesses_left"] == 1 and st["clues"][0]["digs"][0]["by"] == crew14
+    server.api_action({"room": code14, "pid": host14, "type": "abort"})
+    assert room14.game is None and set(room14.settings["teams"]) == set(p14)
+    assert server.api_state(code14, host14)["lobby"] == {"turn_time": 90, "errors": []}
+    server.api_action({"room": code14, "pid": host14, "type": "start"})          # 다음 판은 지난 팀 그대로
+    assert {p: room14.game.team[p] for p in p14} == {p: g14.team[p] for p in p14} and not room14.game.setup_errors()
+    server.api_action({"room": code14, "pid": host14, "type": "abort"})
     print("  [서버] 게임 목록 · 방 생성(게임별) · 참가 · 설정 · 시작 · 재접속 · 진행 · 재시작 · 중단 · 그림 받기 · 시간 종료 · "
-          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 · 카지노 · 허풍 · 개미굴 · 감자 · 뻥튀기 확인")
+          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 · 카지노 · 허풍 · 개미굴 · 감자 · 뻥튀기 · 보물 지도 확인")
 
 
 if __name__ == "__main__":
@@ -3958,6 +4287,7 @@ if __name__ == "__main__":
     test_tunnel_rules()
     test_potato_rules()
     test_puffed_rules()
+    test_treasure_rules()
     test_server_flow()
     test_http_big_drawing()
     test_http_live_updates()
@@ -3970,6 +4300,7 @@ if __name__ == "__main__":
     test_tunnel_all_setups()
     test_potato_all_setups()
     test_puffed_all_setups()
+    test_treasure_all_setups()
     test_bell_all_setups()
     test_relay_all_setups()
     test_cipher_all_setups()

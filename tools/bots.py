@@ -4,7 +4,8 @@
 예)      python tools/bots.py ABCD 6
 지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher), 그림 릴레이(relay), 딱 다섯(bell), 비밀 금고(vault),
           빈틈없이(puzzle), 유령 탈출(ghost), 짝꿍 그림(spot), 주사위 카지노(casino), 허풍 주사위(bluff),
-          개미굴 스파이(tunnel), 뜨거운 감자(potato), 뻥튀기 장수(puffed)
+          개미굴 스파이(tunnel), 뜨거운 감자(potato), 뻥튀기 장수(puffed), 보물 지도(treasure)
+          (보물 지도는 팀 고르기 화면에서 방장이 '이 팀으로 시작'을 눌러야 봇이 움직인다)
 """
 import argparse
 import json
@@ -335,10 +336,38 @@ def play_puffed(act, pid, g):
     act(type="play", card=c["id"], s=s, n=n)
 
 
+TREASURE_CLUES = ("모험", "항해", "황금", "번쩍", "여름", "놀이", "부엌", "동그라미", "빨강", "시끌벅적", "겨울잠", "반짝이")
+
+
+def play_treasure(act, pid, g):
+    """선장은 아무 힌트나 주고(우리 보물 쪽 숫자), 선원은 반쯤은 이름표를 붙였다가 무작위로 판다."""
+    ph, team, role = g["phase"], g["team"].get(pid), g["role"].get(pid)
+    if random.random() < 0.3:
+        return
+    if ph == "clue" and team == g["turn_team"] and role == "captain":
+        words = {c["w"] for c in g["board"] if not c["open"]}
+        word = random.choice([w for w in TREASURE_CLUES if not any(w in b or b in w for b in words if len(b) >= 2)
+                              and w not in words] or ["보물찾기"])
+        act(type="clue", word=word, num=random.choice([1, 1, 2, 2, 3, 0, "inf"]))
+    elif ph == "guess" and team == g["turn_team"] and role == "crew":
+        closed = [i for i, c in enumerate(g["board"]) if not c["open"]]
+        if g["dug"] and random.random() < 0.3:
+            act(type="stop")
+            return
+        i = random.choice(closed)
+        if g["marks"].get(pid) != i and random.random() < 0.5:
+            act(type="mark", idx=i)
+            return
+        act(type="dig", idx=g["marks"].get(pid, i))
+    elif ph == "cover" and role == "captain":
+        ai = "blue" if g["first"] == "red" else "red"
+        act(type="cover", idx=random.choice([i for i, c in enumerate(g["board"]) if not c["open"] and g["key"][i] == ai]))
+
+
 PLAYERS = {"traitors": play_traitors, "cipher": play_cipher, "relay": play_relay, "bell": play_bell,
            "vault": play_vault, "puzzle": play_puzzle, "ghost": play_ghost, "spot": play_spot,
            "casino": play_casino, "bluff": play_bluff, "tunnel": play_tunnel, "potato": play_potato,
-           "puffed": play_puffed}
+           "puffed": play_puffed, "treasure": play_treasure}
 
 
 def main():
