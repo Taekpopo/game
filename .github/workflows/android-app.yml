@@ -1,0 +1,72 @@
+# 안드로이드 앱(APK) 자동으로 만들기.
+# android 폴더나 이 파일을 GitHub에 올리면 GitHub가 앱을 만들어서
+# 저장소의 Releases 에 'boardgame-lounge.apk' 로 올린다. (Actions 탭에서 진행 상황 확인)
+# 내려받는 주소는 늘 같다:
+#   https://github.com/<계정>/<저장소>/releases/download/android-app/boardgame-lounge.apk
+# 게임을 고치는 것은 앱과 상관없다. 앱은 사이트에서 게임을 받아 오므로 사이트만 바뀌면 된다.
+name: 안드로이드 앱 만들기
+
+on:
+  push:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-app.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-app
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 서명 열쇠 준비 (처음 한 번만 만들어 저장소에 넣어 둠)
+        run: |
+          KS=android/app/app.keystore
+          if [ ! -f "$KS" ]; then
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -alias lounge \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass lounge-app -keypass lounge-app -dname "CN=Board Game Lounge"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "$KS"
+            git commit -m "안드로이드 앱 서명 열쇠 추가 (자동)"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+
+      - name: Gradle 받기
+        run: |
+          curl -sSfL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+          unzip -q /tmp/gradle.zip -d /tmp
+
+      - name: 앱 만들기
+        working-directory: android
+        run: /tmp/gradle-8.9/bin/gradle --no-daemon --stacktrace assembleRelease
+
+      - name: Releases 에 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk boardgame-lounge.apk
+          NOTES="버전 1.0.${GITHUB_RUN_NUMBER} ($(date -u -d '+9 hours' '+%Y-%m-%d %H:%M') 한국 시간)
+
+          설치: 휴대폰에서 boardgame-lounge.apk 를 받아 열고, '출처를 알 수 없는 앱' 설치를 허용한 뒤 설치하세요.
+          이미 설치했다면 지우지 않고 그대로 덮어 설치하면 됩니다."
+          if gh release view android-app >/dev/null 2>&1; then
+            gh release upload android-app boardgame-lounge.apk --clobber
+            gh release edit android-app --notes "$NOTES"
+          else
+            gh release create android-app boardgame-lounge.apk \
+              --target "$(git rev-parse HEAD)" --title "보드게임 라운지 안드로이드 앱" --notes "$NOTES"
+          fi
