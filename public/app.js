@@ -21,20 +21,60 @@ const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 window.GAMES = window.GAMES || {};
 
+// ---------------------------------------------------------------- 앱으로 열었는지
+// NATIVE: 안드로이드 앱(android 폴더) 안에서 열렸으면 앱이 넣어 주는 기능 (share·keepAwake·saveImage)
+// APP_MODE: 안드로이드 앱이거나, 홈 화면에 추가한 웹앱으로 열었을 때
+const NATIVE = window.BoardGameApp || null;
+const APP_MODE = !!NATIVE || navigator.standalone === true
+  || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+// GitHub가 android 폴더로 만들어 올린 안드로이드 앱 (.github/workflows/android-app.yml)
+const APK_URL = 'https://github.com/Taekpopo/game/releases/download/android-app/boardgame-lounge.apk';
+
 let META = null;   // 게임 목록과 게임별 고정 정보
 let S = null;      // 서버에서 받은 현재 방 상태
 let lastKey = '';
 let pollTimer = null;
 let pollGen = 0;
-const L = { chatSeq: -1, logLen: -1, homeMsg: '', rulesOpen: null };
+const L = { chatSeq: -1, logLen: -1, homeMsg: '', rulesOpen: null, appHelp: false };
 
-// 탭마다 다른 플레이어가 되도록 sessionStorage 사용 (새로고침해도 유지)
+// 탭마다 다른 플레이어가 되도록 sessionStorage 사용 (새로고침해도 유지).
+// 앱은 창이 하나뿐이고 휴대폰이 앱을 잠깐 닫아도 다시 열면 같은 방으로 돌아가야 하므로 localStorage 사용
+const roomStore = APP_MODE ? localStorage : sessionStorage;
 const store = {
-  get room() { return sessionStorage.getItem('bg_room'); },
-  get pid() { return sessionStorage.getItem('bg_pid'); },
-  set(room, pid) { sessionStorage.setItem('bg_room', room); sessionStorage.setItem('bg_pid', pid); },
-  clear() { sessionStorage.removeItem('bg_room'); sessionStorage.removeItem('bg_pid'); },
+  get room() { return roomStore.getItem('bg_room'); },
+  get pid() { return roomStore.getItem('bg_pid'); },
+  set(room, pid) { roomStore.setItem('bg_room', room); roomStore.setItem('bg_pid', pid); },
+  clear() { roomStore.removeItem('bg_room'); roomStore.removeItem('bg_pid'); },
 };
+
+// 앱에서는 방에 있는 동안 화면이 꺼지지 않게 한다
+const awake = {
+  want: false, lock: null, busy: false,
+  set(on) {
+    if (!APP_MODE || on === this.want) return;
+    this.want = on;
+    if (NATIVE) { try { NATIVE.keepAwake(on); } catch { } return; }
+    this.sync();
+  },
+  async sync() {
+    if (NATIVE || !navigator.wakeLock || this.busy) return;
+    this.busy = true;
+    const wanted = this.want;
+    try {
+      if (wanted && document.visibilityState === 'visible' && !this.lock) {
+        this.lock = await navigator.wakeLock.request('screen');
+        this.lock.addEventListener('release', () => { this.lock = null; });
+      } else if (!wanted && this.lock) {
+        await this.lock.release();
+        this.lock = null;
+      }
+    } catch { } finally {
+      this.busy = false;
+      if (this.want !== wanted) this.sync();   // 기다리는 사이에 방을 들어가거나 나왔으면 다시 맞춘다
+    }
+  },
+};
+document.addEventListener('visibilitychange', () => awake.sync());
 const savedName = {
   get() { try { return localStorage.getItem('bg_name') || ''; } catch { return ''; } },
   set(v) { try { localStorage.setItem('bg_name', v); } catch { } },
@@ -142,6 +182,7 @@ function endActions() {
 // ---------------------------------------------------------------- 렌더링
 function render(force) {
   const main = $('#main');
+  awake.set(!!S);
   if (!S) {
     $('#side').hidden = true;
     $('#roominfo').innerHTML = '';
@@ -160,7 +201,7 @@ function render(force) {
     $('#roominfo').innerHTML = `
       <span class="gname">${esc(info.icon)} ${esc(info.title)}</span>
       <span class="code">방 코드 <b>${esc(S.room)}</b></span>
-      <button class="mini" data-act="copy">초대 링크 복사</button>`;
+      <button class="mini" data-act="copy">${APP_MODE ? '초대하기' : '초대 링크 복사'}</button>`;
     main.innerHTML = S.game ? renderGameShell() : renderLobby();
   }
   if (S.game && m.afterRender) m.afterRender(S, full);
@@ -187,11 +228,18 @@ function renderHome() {
     </article>`).join('');
   return `
   <div id="home">
-    <section class="card namebox">
-      <label for="name">내 이름</label>
-      <input id="name" maxlength="12" placeholder="게임에서 쓸 닉네임" value="${esc(savedName.get())}">
-      <span class="hint">이 이름으로 방을 만들거나 들어갑니다. 브라우저에 저장돼요.</span>
-    </section>
+    <div class="home-top">
+      <section class="card namebox">
+        <label for="name">내 이름</label>
+        <input id="name" maxlength="12" placeholder="게임에서 쓸 닉네임" value="${esc(savedName.get())}">
+        <span class="hint">이 이름으로 방을 만들거나 들어갑니다. ${APP_MODE ? '이 휴대폰에' : '브라우저에'} 저장돼요.</span>
+      </section>
+      <section class="card codebox">
+        <label for="roomcode">입장 코드로 참가</label>
+        <div class="row"><input id="roomcode" maxlength="4" placeholder="ABCD" value="${esc(room)}"><button class="primary" data-act="join">입장</button></div>
+        <span class="hint">친구가 만든 방의 4자리 코드를 넣으세요.</span>
+      </section>
+    </div>
     ${L.homeMsg ? `<div class="notice">${esc(L.homeMsg)}</div>` : ''}
     <section>
       <h2 class="sec-title">게임 선택</h2>
@@ -201,13 +249,39 @@ function renderHome() {
           <p class="tagline">더 많은 게임이 추가될 예정입니다.</p></article>
       </div>
     </section>
-    <section class="card codebox">
-      <h2>입장 코드로 참가</h2>
-      <p class="hint">친구가 만든 방의 4자리 코드를 입력하세요.</p>
-      <div class="row"><input id="roomcode" maxlength="4" placeholder="ABCD" value="${esc(room)}"><button class="primary" data-act="join">입장</button></div>
-      <p class="hint">혼자 테스트할 때는 브라우저 탭을 여러 개 열면 탭마다 다른 플레이어가 됩니다.</p>
-    </section>
+    ${APP_MODE ? '' : '<p class="hint home-tip">혼자 테스트할 때는 브라우저 탭을 여러 개 열면 탭마다 다른 플레이어가 됩니다.</p>'}
+    ${APP_MODE ? '' : renderAppBox()}
   </div>`;
+}
+
+/** 첫 페이지 맨 아래 '휴대폰 앱으로 하기' 안내 (앱 안에서는 보이지 않음) */
+function renderAppBox() {
+  return `
+    <section class="card appbox">
+      <h2>📱 휴대폰 앱으로 하기</h2>
+      <p class="hint">주소창 없이 화면을 넓게 쓰고, 게임 중에는 화면이 꺼지지 않아요.
+        게임은 이 사이트에서 그대로 받아 오니까 새 게임이 나와도 앱을 다시 깔 필요가 없어요.</p>
+      <div class="actions">
+        <a class="btnlike primary" href="${APK_URL}">안드로이드 앱 받기</a>
+        <button class="ghost" data-act="app-help">${L.appHelp ? '설치 방법 닫기' : '설치 방법 보기 (아이폰 포함)'}</button>
+      </div>
+      ${L.appHelp ? `
+      <div class="apphelp">
+        <h3>안드로이드</h3>
+        <ol>
+          <li><b>안드로이드 앱 받기</b>를 눌러 파일(boardgame-lounge.apk)을 받아요.</li>
+          <li>받은 파일을 열어요. '출처를 알 수 없는 앱' 안내가 나오면 <b>설정</b>에서 <b>이 출처 허용</b>을 켜요.</li>
+          <li><b>설치</b>를 눌러요. Play 프로텍트 경고가 나오면 <b>무시하고 설치</b>(또는 <b>그래도 설치</b>)를 눌러요.</li>
+          <li>새 버전이 나오면 같은 방법으로 받아서 지우지 않고 그대로 설치하면 돼요.</li>
+        </ol>
+        <h3>아이폰</h3>
+        <ol>
+          <li><b>사파리</b>로 이 사이트를 열어요. 카카오톡 안에서 열었다면 메뉴에서 <b>다른 브라우저로 열기</b>를 눌러요.</li>
+          <li><b>공유 버튼</b>(네모에 위쪽 화살표, 안 보이면 ··· 메뉴 안)을 눌러요.</li>
+          <li><b>홈 화면에 추가</b>를 누르면 홈 화면 아이콘으로 앱처럼 열 수 있어요.</li>
+        </ol>
+      </div>` : ''}
+    </section>`;
 }
 
 function renderLobby() {
@@ -230,7 +304,7 @@ function renderLobby() {
   <section class="card">
     <div class="card-head"><h2>${esc(info.icon)} ${esc(info.title)} 대기실</h2><span class="count">${n} / ${info.max}명</span></div>
     <ul class="plist">${players}</ul>
-    ${n < info.min ? `<p class="hint">시작하려면 ${info.min - n}명이 더 필요합니다. 위의 <b>초대 링크 복사</b>로 친구를 부르세요.</p>` : ''}
+    ${n < info.min ? `<p class="hint">시작하려면 ${info.min - n}명이 더 필요합니다. 위의 <b>${APP_MODE ? '초대하기' : '초대 링크 복사'}</b>로 친구를 부르세요.</p>` : ''}
     ${watching ? `<p class="hint">아직 지난 게임 결과를 보는 사람이 ${watching}명 있어요. 게임을 시작하면 함께 들어옵니다.</p>` : ''}
     <div class="actions">
       ${host
@@ -321,6 +395,14 @@ async function enter(kind, gameId) {
 
 async function copyInvite() {
   const link = `${location.origin}/?room=${S.room}`;
+  if (APP_MODE) {
+    // 앱에서는 휴대폰 공유 창을 띄워 카카오톡 등으로 바로 보낸다. 앱이 있는 친구는 방 코드만 넣으면 된다
+    const text = `보드게임 라운지에서 ${gameInfo(S.game_type).title} 같이 해요!\n방 코드: ${S.room}\n${link}`;
+    if (NATIVE) { NATIVE.share(text); return; }
+    if (navigator.share) {
+      try { await navigator.share({ text }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+  }
   try {
     await navigator.clipboard.writeText(link);
     toast('초대 링크를 복사했습니다: ' + link);
@@ -349,6 +431,8 @@ const CORE_ACTIONS = {
   create: b => enter('create', b.dataset.game),
   join: () => enter('join'),
   rules: b => { L.rulesOpen = L.rulesOpen === b.dataset.game ? null : b.dataset.game; render(true); },
+  'app-help': () => { L.appHelp = !L.appHelp; render(true); },
+  reload: () => location.reload(),
   copy: () => copyInvite(),
   kick: b => act('kick', { target: b.dataset.target }),
   start: () => { mod().reset && mod().reset(); return act('start'); },
@@ -409,8 +493,14 @@ $('#chatform').addEventListener('submit', e => {
   try {
     META = await api('/api/meta');
   } catch {
-    $('#main').innerHTML = '<div class="notice">서버에 연결할 수 없습니다. server.py가 실행 중인지 확인하세요.</div>';
+    $('#main').innerHTML = APP_MODE
+      ? '<div class="notice">서버에 연결할 수 없어요. 인터넷 연결을 확인하고 다시 시도해 주세요. <button class="mini" data-act="reload">다시 시도</button></div>'
+      : '<div class="notice">서버에 연결할 수 없습니다. server.py가 실행 중인지 확인하세요.</div>';
     return;
+  }
+  // 홈 화면에 추가한 웹앱: 인터넷이 끊겼을 때 안내 화면 (public/sw.js). 안드로이드 앱은 앱이 직접 보여 준다
+  if (APP_MODE && !NATIVE && 'serviceWorker' in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register('/sw.js').catch(() => { });
   }
   META.games = META.games.filter(g => GAMES[g.id]);   // 화면 파일이 있는 게임만 표시
   const params = new URLSearchParams(location.search);

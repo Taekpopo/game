@@ -21,6 +21,9 @@ from games import GAME_MODULES, GAMES, GameError
 from games import relay
 
 PUBLIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "public")
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("application/manifest+json", ".webmanifest")   # 홈 화면 앱 설정 파일
 ONLINE_TIMEOUT = 6        # 초. 이 시간 동안 응답이 없으면 오프라인 표시
 ROOM_TTL = 3 * 60 * 60    # 3시간 동안 아무도 없으면 방 삭제
 MAX_NAME = 12
@@ -483,7 +486,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
-        if ctype.startswith("text/") or ctype in ("application/javascript",):
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/manifest+json"):
             ctype += "; charset=utf-8"
         with open(full, "rb") as f:
             body = f.read()
@@ -520,8 +523,6 @@ def main():
     ap.add_argument("--host", default=os.environ.get("HOST", "0.0.0.0"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8000)))
     args = ap.parse_args()
-    mimetypes.add_type("application/javascript", ".js")
-    mimetypes.add_type("text/css", ".css")
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     threading.Thread(target=tick_loop, daemon=True).start()
     relay.on_words = log_relay_words

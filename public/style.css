@@ -321,9 +321,15 @@ a.brand:hover { color: var(--accent); }
 .rules-pop { border-top: 1px solid var(--line); padding-top: 10px; font-size: .9rem; }
 .rules-pop h3 { margin-top: 12px; }
 
+/* 내 이름 · 입장 코드를 맨 위에 나란히 (휴대폰에서는 위아래로) */
+.home-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 320px); gap: 16px; }
+@media (max-width: 640px) { .home-top { grid-template-columns: minmax(0, 1fr); gap: 12px; } }
+.codebox { display: flex; flex-direction: column; gap: 6px; }
+.codebox label { font-weight: 700; font-size: 1.05rem; }
 .codebox .row { max-width: 360px; }
 .row button { flex: none; white-space: nowrap; }
-.codebox #roomcode { text-transform: uppercase; letter-spacing: .25em; font-size: 1.1rem; }
+.codebox #roomcode { text-transform: uppercase; letter-spacing: .25em; font-size: 1.1rem; padding: 10px 14px; }
+.home-tip { margin: -4px 2px 0; }
 
 /* ======================================================================
    숫자 암호
@@ -1361,3 +1367,12 @@ button.tm-cell.open.k-skull { background: #0b0b0b; border-color: #ff5d6c; }
   .tm-nums { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .tm-cw { font-size: 1.45rem; }
 }
+
+/* ======================================================================
+   휴대폰 앱 안내 (첫 페이지 맨 아래)
+   ====================================================================== */
+.appbox .actions { margin-top: 10px; }
+.apphelp { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 4px; font-size: .92rem; }
+.apphelp h3 { margin: 12px 0 4px; }
+.apphelp ol { margin: 0; padding-left: 1.3em; color: #c4cae0; }
+.apphelp li { margin: 3px 0; }

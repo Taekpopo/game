@@ -29,6 +29,17 @@ python server.py
 - 같은 와이파이의 친구: 서버 실행 시 출력되는 `http://192.168.x.x:8000` 주소
 - Render 배포: Start Command `python 아발론/server.py` (저장소에서 이 폴더 안에 있을 때)
 
+## 휴대폰 앱
+
+앱은 사이트를 꽉 찬 화면으로 여는 창이에요. 게임은 늘 서버(사이트)에서 받아 오므로, 게임을 고치거나 새로 추가해도 앱을 다시 설치할 필요가 없어요.
+
+- **안드로이드**: `android/` 폴더나 `.github/workflows/android-app.yml` 을 GitHub에 올리면 GitHub가 앱을 만들어 저장소의 **Releases** 에 `boardgame-lounge.apk` 로 올립니다 (Actions 탭에서 진행 상황 확인, 3~5분).
+  사이트 첫 페이지 맨 아래 **안드로이드 앱 받기** 버튼이 이 파일을 가리킵니다.
+  - 앱에서만 되는 것: 초대하기(카카오톡 등 공유 창), 방에 있는 동안 화면 켜 두기, 그림 릴레이 이미지를 사진첩에 저장, 앱을 다시 열면 같은 방으로 돌아가기, 뒤로 버튼 두 번 눌러 닫기
+  - 서버 주소가 바뀌면 `android/app/src/main/res/values/strings.xml` 의 `site_url` 을 고쳐서 올리면 됩니다.
+  - 처음 만들 때 GitHub가 서명 열쇠(`android/app/app.keystore`)를 만들어 저장소에 넣어 둡니다. 지우면 다음 앱은 예전 앱을 지우고 새로 설치해야 해요.
+- **아이폰**: 사파리로 사이트를 열고 공유 버튼 → **홈 화면에 추가**. (`public/manifest.webmanifest`, `public/icons/`, `public/sw.js`)
+
 ## 그림 릴레이 제시어 기록 보기
 
 그림 릴레이에서 제시어가 정해질 때마다 서버 로그에 `[제시어] 분류 | 단어` 한 줄씩 남습니다.
@@ -70,6 +81,9 @@ python tests/test_game.py
 | `public/index.html` | 페이지 뼈대 |
 | `public/app.js` | 첫 페이지(이름·게임 선택·입장 코드), 대기실, 채팅 |
 | `public/games/*.js` | 게임별 화면 |
+| `public/manifest.webmanifest`, `public/icons/`, `public/sw.js` | 홈 화면에 추가했을 때 앱처럼 열리게 하는 설정·아이콘·연결 끊김 안내 |
+| `android/` | 안드로이드 앱 (사이트를 여는 창 + 초대 공유·화면 켜 두기·이미지 저장) |
+| `.github/workflows/android-app.yml` | 안드로이드 앱을 자동으로 만들어 Releases 에 올리는 설정 |
 | `tools/bots.py` | 테스트용 봇 |
 | `tests/test_game.py` | 시뮬레이션 테스트 |
 

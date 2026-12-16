@@ -13,6 +13,7 @@
   - 뜨거운 감자:  2~7명 × 빼는 감자 수 × 얼음 숨기기 on/off
   - 뻥튀기 장수:  2~6명 × 게임 길이 × 의심할 시간 × 차례 제한 시간
   - 보물 지도:    2~12명 × 팀 고르기 무작위 × 대결/협동 × 차례 제한 시간 (선장 지도는 선장에게만)
+  - 휴대폰 앱:    홈 화면 앱 설정·아이콘, 안드로이드 앱 파일과 내려받기 주소가 서로 맞는지
 무작위 게임을 끝까지 돌리며 규칙과 정보 공개 범위를 검증한다.
 """
 import collections
@@ -867,6 +868,68 @@ def test_http_big_drawing():
         httpd.shutdown()
         httpd.server_close()
     print("  [HTTP] 큰 그림(64KB 초과) 제출 · 그림 따로 받기 · 공개 범위 · 너무 큰 요청 거절 확인")
+
+
+def test_app_files():
+    """휴대폰 앱: 홈 화면 앱 설정 파일·아이콘을 실제 HTTP로 받고, 안드로이드 앱 파일과 내려받기 주소가 서로 맞는지"""
+    import re
+    import struct
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def get(path):
+        with urllib.request.urlopen(base + path, timeout=10) as r:
+            return r.headers.get("Content-Type", ""), r.read()
+
+    try:
+        ctype, body = get("/manifest.webmanifest")
+        assert ctype.startswith("application/manifest+json"), ctype
+        man = json.loads(body.decode("utf-8"))
+        assert man["display"] == "standalone" and man["start_url"] == "/" and man["name"] == "보드게임 라운지"
+        assert any(i.get("purpose") == "maskable" for i in man["icons"])
+        for icon in man["icons"]:
+            ctype, png = get(icon["src"])
+            assert ctype == "image/png" and png[:8] == b"\x89PNG\r\n\x1a\n", icon
+            w, h = struct.unpack(">II", png[16:24])
+            assert f"{w}x{h}" == icon["sizes"], (icon, w, h)
+        ctype, png = get("/icons/apple-touch-icon.png")
+        assert png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png[16:24]) == (180, 180)
+        ctype, body = get("/sw.js")
+        assert ctype.startswith("application/javascript"), ctype
+        assert "navigate" in body.decode("utf-8")
+        _, html = get("/")
+        html = html.decode("utf-8")
+        for need in ('rel="manifest"', 'rel="apple-touch-icon"', 'name="theme-color"'):
+            assert need in html, need
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+    def read(*parts):
+        with open(os.path.join(root, *parts), encoding="utf-8") as f:
+            return f.read()
+
+    # 사이트의 '안드로이드 앱 받기' 주소 = GitHub가 앱을 올리는 곳
+    app_js = read("public", "app.js")
+    workflow = read(".github", "workflows", "android-app.yml")
+    apk_url = re.search(r"const APK_URL = '([^']+)'", app_js).group(1)
+    tag, apk = re.search(r"/releases/download/([^/]+)/([^/]+)$", apk_url).groups()
+    assert f"gh release upload {tag} {apk}" in workflow and f"gh release create {tag} {apk}" in workflow
+    # 앱이 여는 주소, 앱이 넣어 주는 기능 이름이 사이트와 맞는지
+    strings = read("android", "app", "src", "main", "res", "values", "strings.xml")
+    site = re.search(r'<string name="site_url"[^>]*>([^<]+)</string>', strings).group(1)
+    assert site.startswith("https://") and site.endswith("/")
+    java = read("android", "app", "src", "main", "java", "io", "github", "taekpopo", "lounge", "MainActivity.java")
+    assert 'addJavascriptInterface(new Bridge(), "BoardGameApp")' in java and "window.BoardGameApp" in app_js
+    for fn in ("share", "keepAwake", "saveImage"):
+        assert f"public void {fn}(" in java, fn
+    assert "BoardGameApp.saveImage" in read("public", "games", "relay.js")
+    for f in ("AndroidManifest.xml", os.path.join("res", "mipmap-anydpi-v26", "ic_launcher.xml"),
+              os.path.join("res", "drawable", "ic_launcher_foreground.xml")):
+        assert os.path.isfile(os.path.join(root, "android", "app", "src", "main", f)), f
+    print("  [앱] 홈 화면 앱 설정 · 아이콘 크기 · 서비스 워커 · 안드로이드 앱 파일 · 내려받기 주소 · 앱 기능 이름 확인")
 
 
 def test_http_live_updates():
@@ -4291,6 +4354,7 @@ if __name__ == "__main__":
     test_server_flow()
     test_http_big_drawing()
     test_http_live_updates()
+    test_app_files()
     test_vault_all_setups()
     test_puzzle_all_setups()
     test_ghost_all_setups()

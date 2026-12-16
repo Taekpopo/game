@@ -1,0 +1,4 @@
+// 안드로이드 앱 빌드 설정. 직접 빌드할 필요 없음: GitHub에 올리면 .github/workflows/android-app.yml 이 만든다.
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+}

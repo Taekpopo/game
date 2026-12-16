@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 사이트(public/style.css)와 같은 색 -->
+    <color name="page">#0B0F1A</color>
+    <color name="accent">#7AA2FF</color>
+    <color name="text">#E6E9F2</color>
+    <color name="muted">#8F98B3</color>
+
+    <!-- 앱 아이콘 -->
+    <color name="icon_top">#24336F</color>
+    <color name="icon_bottom">#121A36</color>
+    <color name="icon_die">#7AA2FF</color>
+    <color name="icon_shadow">#4A6FD0</color>
+    <color name="icon_pip">#0B0F1A</color>
+</resources>

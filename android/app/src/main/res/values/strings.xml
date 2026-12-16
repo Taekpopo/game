@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">보드게임 라운지</string>
+    <!-- 앱이 여는 사이트 주소. 서버 주소가 바뀌면 여기만 고치면 된다 -->
+    <string name="site_url" translatable="false">https://game-ij10.onrender.com/</string>
+
+    <string name="loading">불러오는 중…</string>
+    <string name="waking">서버를 깨우는 중이에요.\n한동안 아무도 안 들어왔으면 1분쯤 걸릴 수 있어요.</string>
+    <string name="offline">서버에 연결할 수 없어요.\n인터넷 연결을 확인하고 다시 시도해 주세요.</string>
+    <string name="retry">다시 시도</string>
+    <string name="back_again">뒤로 버튼을 한 번 더 누르면 앱이 닫혀요</string>
+    <string name="share_title">초대 보내기</string>
+    <string name="no_app">이 링크를 열 수 있는 앱이 없어요</string>
+    <string name="saved">사진첩의 \'보드게임 라운지\' 앨범에 저장했어요</string>
+    <string name="save_failed">이미지를 저장하지 못했어요</string>
+    <string name="save_denied">저장 권한이 없어서 이미지를 저장하지 못했어요</string>
+</resources>

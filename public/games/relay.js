@@ -708,6 +708,8 @@
     closeOverlay();
     const url = URL.createObjectURL(blob);
     local.overlayUrl = url;
+    // 안드로이드 앱 안에서는 다운로드 링크가 동작하지 않으므로 앱에 이미지를 넘겨 사진첩에 저장한다
+    const app = window.BoardGameApp && window.BoardGameApp.saveImage ? window.BoardGameApp : null;
     const ov = document.createElement('div');
     ov.className = 'rl-overlay';
     ov.id = 'rl-overlay';
@@ -716,13 +718,24 @@
         <div class="rl-ov-bar">
           <b>이미지 저장</b>
           <span class="hint">${w} × ${h}px · ${(blob.size / 1048576).toFixed(1)}MB</span>
-          <a class="btnlike primary" href="${url}" download="${esc(file)}">다운로드</a>
+          ${app ? '<button class="primary" data-save>사진첩에 저장</button>'
+                : `<a class="btnlike primary" href="${url}" download="${esc(file)}">다운로드</a>`}
           <button data-close>닫기</button>
         </div>
-        <p class="hint">휴대폰에서 다운로드가 안 되면 아래 이미지를 길게 눌러 저장하세요.</p>
+        <p class="hint">${app ? "휴대폰 사진첩의 '보드게임 라운지' 앨범에 저장돼요."
+                              : '휴대폰에서 다운로드가 안 되면 아래 이미지를 길게 눌러 저장하세요.'}</p>
         <div class="rl-ov-img"><img src="${url}" alt="스케치북 전체 이미지"></div>
       </div>`;
-    ov.addEventListener('click', e => { if (e.target === ov || e.target.closest('[data-close]')) closeOverlay(); });
+    ov.addEventListener('click', e => {
+      if (e.target === ov || e.target.closest('[data-close]')) closeOverlay();
+      else if (app && e.target.closest('[data-save]')) {
+        toast('저장하는 중…');
+        const reader = new FileReader();
+        reader.onload = () => app.saveImage(reader.result, file);
+        reader.onerror = () => toast('이미지를 읽지 못했어요.');
+        reader.readAsDataURL(blob);
+      }
+    });
     document.body.appendChild(ov);
   }
 

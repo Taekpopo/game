@@ -1,0 +1,49 @@
+plugins {
+    id 'com.android.application'
+}
+
+// GitHub에서 만들 때마다 번호가 1씩 올라간다 (새 앱을 예전 앱 위에 덮어 설치할 수 있도록)
+def buildNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '1') as Integer
+
+android {
+    namespace 'io.github.taekpopo.lounge'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'io.github.taekpopo.lounge'
+        minSdk 26          // 안드로이드 8.0 이상
+        targetSdk 34
+        versionCode buildNumber
+        versionName "1.0.${buildNumber}"
+    }
+
+    // 서명 열쇠는 처음 빌드할 때 GitHub가 만들어 저장소에 넣어 둔다 (app.keystore).
+    // 같은 열쇠로 서명해야 새 앱을 지우지 않고 덮어 설치할 수 있다.
+    signingConfigs {
+        app {
+            storeFile file('app.keystore')
+            storePassword 'lounge-app'
+            keyAlias 'lounge'
+            keyPassword 'lounge-app'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (file('app.keystore').exists()) {
+                signingConfig signingConfigs.app
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
