@@ -1,7 +1,7 @@
 """혼자 테스트할 때 쓰는 봇. 방에 봇을 넣고, 봇 차례가 오면 무작위로 행동한다.
 
 사용법:  python tools/bots.py 방코드 봇수 [--url http://127.0.0.1:8000] [--minutes 20]
-예)      python tools/bots.py ABCD 6
+예)      python tools/bots.py 1234 6
 지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher), 그림 릴레이(relay), 딱 다섯(bell), 비밀 금고(vault),
           빈틈없이(puzzle), 유령 탈출(ghost), 짝꿍 그림(spot), 주사위 카지노(casino), 허풍 주사위(bluff),
           개미굴 스파이(tunnel), 뜨거운 감자(potato), 뻥튀기 장수(puffed), 보물 지도(treasure)
@@ -56,7 +56,7 @@ def play_cipher(act, pid, g):
     if ph in ("setup_place", "place"):
         act(type="place", slot=random.choice(g["slots"]))
     elif ph in ("setup_draw", "draw"):
-        colors = [c for c in "bw" if g["pool"][c]]
+        colors = [c for c in g["colors"] if g["pool"][c]]
         act(type="draw", color=random.choice(colors))
     elif ph == "guess":
         targets = [(p, i, t) for p in g["order"] if p != pid and p not in g["out"]

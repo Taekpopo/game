@@ -19,6 +19,7 @@
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const roomDigits = s => String(s ?? '').replace(/\D/g, '').slice(0, 4);   // 방 코드는 숫자 4자리
 window.GAMES = window.GAMES || {};
 
 // ---------------------------------------------------------------- 앱으로 열었는지
@@ -213,7 +214,7 @@ function render(force) {
 
 function renderHome() {
   const params = new URLSearchParams(location.search);
-  const room = (params.get('room') || '').toUpperCase();
+  const room = roomDigits(params.get('room'));
   const cards = META.games.map(g => `
     <article class="gcard">
       <div class="gtop"><span class="gicon">${esc(g.icon)}</span>
@@ -236,8 +237,8 @@ function renderHome() {
       </section>
       <section class="card codebox">
         <label for="roomcode">입장 코드로 참가</label>
-        <div class="row"><input id="roomcode" maxlength="4" placeholder="ABCD" value="${esc(room)}"><button class="primary" data-act="join">입장</button></div>
-        <span class="hint">친구가 만든 방의 4자리 코드를 넣으세요.</span>
+        <div class="row"><input id="roomcode" maxlength="4" placeholder="1234" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="${esc(room)}"><button class="primary" data-act="join">입장</button></div>
+        <span class="hint">친구가 만든 방의 숫자 4자리 코드를 넣으세요.</span>
       </section>
     </div>
     ${L.homeMsg ? `<div class="notice">${esc(L.homeMsg)}</div>` : ''}
@@ -374,8 +375,8 @@ async function enter(kind, gameId) {
   try {
     const body = { name };
     if (kind === 'join') {
-      body.room = ($('#roomcode').value || '').trim().toUpperCase();
-      if (!body.room) { toast('입장 코드를 입력해 주세요.'); return; }
+      body.room = roomDigits($('#roomcode').value);
+      if (body.room.length !== 4) { toast('숫자 4자리 입장 코드를 입력해 주세요.'); return; }
     } else {
       body.game = gameId;
     }
@@ -470,6 +471,10 @@ document.addEventListener('keydown', e => {
 
 document.addEventListener('input', e => {
   if (e.target.id === 'name') savedName.set(e.target.value.trim());
+  if (e.target.id === 'roomcode') {
+    const v = roomDigits(e.target.value);
+    if (v !== e.target.value) e.target.value = v;   // 숫자 말고 다른 글자는 지운다
+  }
 });
 
 document.addEventListener('change', e => {
@@ -504,7 +509,7 @@ $('#chatform').addEventListener('submit', e => {
   }
   META.games = META.games.filter(g => GAMES[g.id]);   // 화면 파일이 있는 게임만 표시
   const params = new URLSearchParams(location.search);
-  const urlRoom = (params.get('room') || '').toUpperCase();
+  const urlRoom = roomDigits(params.get('room'));
   if (store.room && urlRoom && urlRoom !== store.room) store.clear();
   if (store.room) poll(); else render(true);
 })();

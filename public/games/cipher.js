@@ -3,20 +3,27 @@
 (function () {
   const ID = 'cipher';
   const state = { sel: null, val: null };   // sel: {pid, idx}
-  const CN = { b: '검정', w: '흰색' };
-  const rank = c => (c === 'b' ? 0 : 1);
+  const CN = { b: '검정', w: '흰색', r: '빨강', y: '노랑', u: '파랑' };
+  const PALETTE = { 2: ['b', 'w'], 3: ['r', 'y', 'u'] };
   const label = v => (v === 'J' ? '조커' : String(v));
   const PLACING = ['setup_place', 'place'];
+  const names = cols => cols.map(c => CN[c]).join('·');
+  const orderText = cols => (cols.length === 2 ? `${CN[cols[0]]}이 왼쪽` : `${cols.map(c => CN[c]).join(' → ')} 순서`);
 
   function rulesHtml(lobby) {
     const sizes = gameMeta(ID).hand_sizes;
+    const cols = PALETTE[lobby && lobby.colors === 3 ? 3 : 2];
+    const setLine = lobby
+      ? `${names(cols)} <b>0~11</b> 숫자 타일 ${cols.length * 12}개와 색깔별 <b>조커</b> 1개씩을 씁니다. (색 수와 조커는 대기실에서 바꿀 수 있음)`
+      : `검정·흰색 <b>0~11</b> 숫자 타일 24개와 색깔별 <b>조커</b> 1개씩을 씁니다. 대기실에서 <b>3색</b>(빨강·노랑·파랑, 숫자 타일 36개)으로 바꿀 수 있고, 조커는 끌 수 있습니다.`;
+    const orderLine = lobby ? `<b>${orderText(cols)}</b>입니다` : '<b>검정이 왼쪽</b>(3색이면 <b>빨강 → 노랑 → 파랑</b> 순서)입니다';
     return `
     <ol class="howto">
-      <li>검정·흰색 <b>0~11</b> 숫자 타일 24개와 색깔별 <b>조커</b> 1개씩을 씁니다. (조커는 대기실에서 끌 수 있음)</li>
+      <li>${setLine}</li>
       <li><b>시작:</b> 돌아가면서 한 명씩 <b>원하는 색을 골라 1개</b>씩 뽑고, 직접 내 줄에 놓습니다. 2~3명은 <b>${sizes[2]}개</b>, 4명은 <b>${sizes[4]}개</b>가 될 때까지 반복합니다.</li>
-      <li>시작 타일을 다 나눈 뒤에 <b>조커를 더미에 섞습니다.</b> 그래서 조커는 게임 중에 무작위로 나옵니다.</li>
-      <li>타일은 항상 <b>작은 수 → 큰 수</b>, 같은 수면 <b>검정이 왼쪽</b>입니다. 규칙에 맞는 자리에만 놓을 수 있고, 조커는 아무 자리에나 놓을 수 있습니다. 타일 색과 자리는 모두에게 보입니다.</li>
-      <li>내 차례에는 더미에서 <b>원하는 색</b>을 하나 뽑은 뒤, 상대의 숨은 타일 하나를 골라 숫자를 말합니다.
+      <li>조커는 <b>처음부터 더미에 섞여</b> 있어서 시작 타일로도 나올 수 있습니다.</li>
+      <li>타일은 항상 <b>작은 수 → 큰 수</b>, 같은 수면 ${orderLine}. 규칙에 맞는 자리에만 놓을 수 있고, 조커는 아무 자리에나 놓을 수 있습니다. 타일 색과 자리는 모두에게 보입니다.</li>
+      <li>내 차례에는 더미에서 <b>원하는 색</b>을 하나 뽑은 뒤, 상대의 숨은 타일 하나를 골라 숫자를 말합니다. <b>0~11 어떤 숫자든</b> 부를 수 있습니다.
         <b class="good-t">맞히면</b> 그 타일이 공개되고, 한 번 더 추측하거나 멈출 수 있습니다. 멈추면 뽑은 타일을 <b>숨긴 채</b> 직접 내 줄에 놓습니다.
         <b class="evil-t">틀리면</b> 뽑은 타일을 <b>공개한 채</b> 직접 내 줄에 놓고 차례가 끝납니다.</li>
       <li>더미가 비면 뽑지 않고 추측합니다. 이때 틀리면 내 숨은 타일 하나를 직접 골라 공개합니다.</li>
@@ -27,13 +34,22 @@
 
   function renderSettings(S, host) {
     const lb = S.lobby;
+    const dis = host ? '' : 'disabled';
+    const cols = PALETTE[lb.colors] || PALETTE[2];
+    const modes = [[2, '기본 2색 (검정·흰색)'], [3, '3색 (빨강·노랑·파랑)']]
+      .map(([v, t]) => `<option value="${v}" ${v === lb.colors ? 'selected' : ''}>${t}</option>`).join('');
+    const swatch = cols.map(c => `<span class="minitile ${c}">${CN[c]}</span>`).join('');
     return `
+      <div class="rl-set">
+        <label><span>타일 색</span><select data-set="colors" ${dis}>${modes}</select></label>
+      </div>
+      <div class="pool">${swatch}<span class="hint">0~11 숫자 타일 ${cols.length * 12}개 · 같은 수면 ${orderText(cols)}</span></div>
       <label class="role-opt ${lb.jokers ? 'on' : ''} ${host ? '' : 'dis'}">
-        <input type="checkbox" data-set="jokers" ${lb.jokers ? 'checked' : ''} ${host ? '' : 'disabled'}>
+        <input type="checkbox" data-set="jokers" ${lb.jokers ? 'checked' : ''} ${dis}>
         <span class="chip neutral">조커 사용</span>
-        <span class="rdesc">검정·흰색 조커를 1개씩 넣습니다. 시작 타일에는 나오지 않고, 시작 타일을 다 나눈 뒤 더미에 섞여 게임 중에 무작위로 나옵니다.</span>
+        <span class="rdesc">${names(cols)} 조커를 1개씩 넣습니다. 처음부터 더미에 섞여 있어서 시작 타일로도 나올 수 있습니다.</span>
       </label>
-      <p class="hint">지금 인원 기준 1인당 시작 타일: <b>${lb.hand_size}개</b> · 돌아가면서 한 개씩 색을 골라 뽑습니다.</p>`;
+      <p class="hint">타일 모두 <b>${lb.tiles}개</b> · 지금 인원 기준 1인당 시작 타일: <b>${lb.hand_size}개</b> · 돌아가면서 한 개씩 색을 골라 뽑습니다.</p>`;
   }
 
   function myTurn(S) {
@@ -42,29 +58,11 @@
     return g.turn === S.you && ['setup_draw', 'setup_place', 'draw', 'guess', 'continue', 'reveal', 'place'].includes(g.phase);
   }
 
-  /** 선택한 상대 타일에 들어갈 수 없는 값(이미 보이는 숫자, 순서상 불가능한 숫자)을 계산 */
-  function possibleValues(g, sel) {
-    const tile = g.hands[sel.pid][sel.idx];
-    const c = tile.color;
-    const seen = new Set();
-    const all = [];
-    Object.values(g.hands).forEach(h => h.forEach(t => all.push(t)));
-    if (g.drawn) all.push(g.drawn);
-    all.forEach(t => { if (t.num !== undefined && t.color === c) seen.add(t.num); });
-
-    const hand = g.hands[sel.pid];
-    let lo = null, hi = null;   // 같은 줄에서 왼쪽/오른쪽에 보이는 가장 가까운 숫자 타일
-    for (let i = sel.idx - 1; i >= 0; i--) if (hand[i].num !== undefined && hand[i].num !== 'J') { lo = hand[i]; break; }
-    for (let i = sel.idx + 1; i < hand.length; i++) if (hand[i].num !== undefined && hand[i].num !== 'J') { hi = hand[i]; break; }
-    const key = (n, col) => n * 2 + rank(col);
+  /** 부를 수 있는 값: 0~최대 숫자 전부 (+ 조커). 이미 보이는 숫자도 막지 않는다 */
+  function callableValues(g) {
     const out = [];
-    for (let v = 0; v <= g.max_num; v++) {
-      let ok = !seen.has(v);
-      if (ok && lo && key(v, c) <= key(lo.num, lo.color)) ok = false;
-      if (ok && hi && key(v, c) >= key(hi.num, hi.color)) ok = false;
-      out.push({ v, ok });
-    }
-    if (g.jokers) out.push({ v: 'J', ok: !seen.has('J') });
+    for (let v = 0; v <= g.max_num; v++) out.push(v);
+    if (g.jokers) out.push('J');
     return out;
   }
 
@@ -80,7 +78,7 @@
   }
 
   function drawButtons(g) {
-    return ['b', 'w'].map(c => `<button class="tilebtn ${c}" data-act="ci-draw" data-color="${c}" ${g.pool[c] ? '' : 'disabled'}>${CN[c]} 뽑기 <small>(${g.pool[c]})</small></button>`).join('');
+    return g.colors.map(c => `<button class="tilebtn ${c}" data-act="ci-draw" data-color="${c}" ${g.pool[c] ? '' : 'disabled'}>${CN[c]} 뽑기 <small>(${g.pool[c]})</small></button>`).join('');
   }
 
   function renderGame(S) {
@@ -138,11 +136,10 @@
           } else {
             const t = g.hands[state.sel.pid][state.sel.idx];
             sub = `${nameOf(state.sel.pid)}님의 ${state.sel.idx + 1}번째 <b>${CN[t.color]}</b> 타일은 몇일까요?`;
-            const pad = possibleValues(g, state.sel).map(({ v, ok }) =>
-              `<button class="numbtn ${state.val === v ? 'chosen' : ''}" data-act="ci-val" data-v="${v}" ${ok ? '' : 'disabled title="이미 보이거나 순서상 불가능한 숫자"'}>${v === 'J' ? '조커' : v}</button>`).join('');
+            const pad = callableValues(g).map(v =>
+              `<button class="numbtn ${state.val === v ? 'chosen' : ''}" data-act="ci-val" data-v="${v}">${v === 'J' ? '조커' : v}</button>`).join('');
             actions = `<div class="numpad">${pad}</div>
-              <button class="primary big" data-act="ci-guess" ${state.val === null ? 'disabled' : ''}>${state.val === null ? '숫자를 고르세요' : `"${label(state.val)}"(이)라고 말하기`}</button>
-              <span class="hint">흐리게 표시된 숫자는 이미 보이거나 순서상 들어갈 수 없는 숫자입니다.</span>`;
+              <button class="primary big" data-act="ci-guess" ${state.val === null ? 'disabled' : ''}>${state.val === null ? '숫자를 고르세요' : `"${label(state.val)}"(이)라고 말하기`}</button>`;
           }
           if (g.drawn) sub += '<div class="hint">틀리면 뽑은 타일이 모두에게 공개됩니다.</div>';
         } else {
@@ -191,11 +188,11 @@
       lg = `<div class="recent"><b>최근 추측</b> · ${nameOf(r.by)} → ${nameOf(r.target)}님의 ${r.idx + 1}번째(${CN[r.color]}) 타일은 "${label(r.value)}"?
         <span class="${r.correct ? 'good-t' : 'evil-t'}">${r.correct ? '정답' : '틀림'}</span></div>`;
     }
-    const jokerNote = !g.jokers ? '' : (g.jokers_waiting ? '<span class="tag">조커는 시작 타일을 다 나눈 뒤 섞임</span>' : '<span class="tag">조커 섞임</span>');
+    const jokerNote = g.jokers ? '<span class="tag">조커 섞임</span>' : '';
     const info = `
       <section class="card poolbar">
         <div class="pool"><span class="hint">남은 타일</span>
-          <span class="minitile b">${g.pool.b}</span><span class="minitile w">${g.pool.w}</span>
+          ${g.colors.map(c => `<span class="minitile ${c}" title="${CN[c]}">${g.pool[c]}</span>`).join('')}
           ${jokerNote}
         </div>
         ${lg}

@@ -345,6 +345,13 @@ a.brand:hover { color: var(--accent); }
 button.tilebtn { font-weight: 700; padding: 10px 18px; }
 button.tilebtn.b:hover:not(:disabled) { background: #222; }
 button.tilebtn.w:hover:not(:disabled) { background: #fff; }
+/* 3색 모드 */
+.minitile.r, .tile.r, .tilebtn.r { background: #c42e3a; color: #fff; border: 2px solid #ec6f78; }
+.minitile.y, .tile.y, .tilebtn.y { background: #f2c12e; color: #2a1d00; border: 2px solid #ffe07a; }
+.minitile.u, .tile.u, .tilebtn.u { background: #2459c9; color: #fff; border: 2px solid #6f9bff; }
+button.tilebtn.r:hover:not(:disabled) { background: #d83a47; }
+button.tilebtn.y:hover:not(:disabled) { background: #ffd04a; }
+button.tilebtn.u:hover:not(:disabled) { background: #2f68e0; }
 button.tilebtn small { opacity: .7; }
 
 .crows { display: flex; flex-direction: column; gap: 10px; }

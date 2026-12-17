@@ -233,7 +233,7 @@ def test_traitors_rules():
 # ===========================================================================
 
 def cipher_check_invariants(g):
-    tiles = [t for h in g.hands.values() for t in h] + list(g.pool) + list(g.jokers_waiting)
+    tiles = [t for h in g.hands.values() for t in h] + list(g.pool)
     if g.drawn:
         tiles.append(g.drawn)
     ids = [t["id"] for t in tiles]
@@ -274,11 +274,17 @@ def check_place(g, rng):
 
 
 JOKER_DRAWS = [0]
+SETUP_JOKERS = [0]
 
 
-def play_cipher(n, jokers, rng):
-    g = cipher.create(players(n), {"jokers": jokers}, rng=random.Random(rng.random()))
+def play_cipher(n, jokers, rng, ncolors=2):
+    g = cipher.create(players(n), {"jokers": jokers, "colors": ncolors}, rng=random.Random(rng.random()))
     assert g.phase == "setup_draw" and all(not h for h in g.hands.values())
+    palette = cipher.PALETTES[ncolors]
+    assert g.colors == palette
+    assert g.total_tiles == ncolors * 12 + (ncolors if jokers else 0) == cipher.tile_count(palette, jokers)
+    # 조커는 처음부터 더미에 섞여 있음
+    assert sum(1 for t in g.pool if t["num"] is None) == (ncolors if jokers else 0), "시작 더미의 조커 수가 틀림"
     hs = cipher.hand_size(n)
     setup_order = []
     steps = 0
@@ -288,11 +294,10 @@ def play_cipher(n, jokers, rng):
         cipher_check_invariants(g)
         cur = g.current
         if g.phase == "setup_draw":
-            assert not any(t["num"] is None for t in g.pool), "시작 더미에 조커가 있음"
             other = next(p for p in g.order if p != cur)
-            expect_error(lambda: g.act(other, "draw", {"color": "b"}), "남의 차례에 뽑음")
+            expect_error(lambda: g.act(other, "draw", {"color": palette[0]}), "남의 차례에 뽑음")
             setup_order.append(cur)
-            colors = [c for c in "bw" if any(t["color"] == c for t in g.pool)]
+            colors = [c for c in palette if any(t["color"] == c for t in g.pool)]
             g.act(cur, "draw", {"color": rng.choice(colors)})
             assert g.phase == "setup_place"
         elif g.phase in ("setup_place", "place"):
@@ -301,14 +306,15 @@ def play_cipher(n, jokers, rng):
             if was_setup and g.phase not in ("setup_draw", "setup_place"):
                 # 시작 타일 배분 끝
                 assert all(len(h) == hs for h in g.hands.values())
-                assert not any(t["num"] is None for h in g.hands.values() for t in h), "시작 타일에 조커"
-                assert sum(1 for t in g.pool if t["num"] is None) == (2 if jokers else 0)
+                in_hands = sum(1 for h in g.hands.values() for t in h if t["num"] is None)
+                SETUP_JOKERS[0] += in_hands
+                assert in_hands + sum(1 for t in g.pool if t["num"] is None) == (ncolors if jokers else 0)
                 # 돌아가면서 한 장씩
                 assert setup_order == [g.order[(g.first + i) % n] for i in range(n * hs)], setup_order
         elif g.phase == "draw":
             other = next(p for p in g.order if p != cur)
-            expect_error(lambda: g.act(other, "draw", {"color": "b"}), "남의 차례에 뽑음")
-            colors = [c for c in "bw" if any(t["color"] == c for t in g.pool)]
+            expect_error(lambda: g.act(other, "draw", {"color": palette[0]}), "남의 차례에 뽑음")
+            colors = [c for c in palette if any(t["color"] == c for t in g.pool)]
             g.act(cur, "draw", {"color": rng.choice(colors)})
             assert g.phase == "guess"
             if g.drawn["num"] is None:
@@ -357,13 +363,15 @@ def play_cipher(n, jokers, rng):
 
 def test_cipher_all_setups():
     rng = random.Random(7)
-    for n in (2, 3, 4):
-        for jokers in (False, True):
-            for _ in range(CIPHER_GAMES):
-                play_cipher(n, jokers, rng)
-        print(f"  [숫자 암호] {n}명: 조커 on/off × {CIPHER_GAMES}판 통과")
+    for ncolors in (2, 3):
+        for n in (2, 3, 4):
+            for jokers in (False, True):
+                for _ in range(CIPHER_GAMES // 2):
+                    play_cipher(n, jokers, rng, ncolors)
+            print(f"  [숫자 암호] {ncolors}색 {n}명: 조커 on/off × {CIPHER_GAMES // 2}판 통과")
     assert JOKER_DRAWS[0] > 0, "게임 중에 조커가 한 번도 안 나옴"
-    print(f"  [숫자 암호] 게임 중 더미에서 조커가 나온 횟수: {JOKER_DRAWS[0]}회")
+    assert SETUP_JOKERS[0] > 0, "시작 타일로 조커가 한 번도 안 나옴"
+    print(f"  [숫자 암호] 조커가 시작 타일로 나온 횟수: {SETUP_JOKERS[0]}회 · 게임 중 더미에서 나온 횟수: {JOKER_DRAWS[0]}회")
 
 
 def finish_setup(g, colors="bw"):
@@ -373,7 +381,7 @@ def finish_setup(g, colors="bw"):
         if g.phase == "setup_draw":
             c = colors[i % len(colors)]
             if not any(t["color"] == c for t in g.pool):
-                c = "w" if c == "b" else "b"
+                c = next(x for x in g.colors if any(t["color"] == x for t in g.pool))
             g.act(cur, "draw", {"color": c})
             i += 1
         else:
@@ -395,7 +403,8 @@ def test_cipher_rules():
     assert g.current != cur, "시작 타일을 놓은 뒤 다음 사람으로 넘어가지 않음"
     finish_setup(g, colors="b")   # 검정만 고르면 검정이 바닥난 뒤엔 흰색만 가능
     assert all(len(h) == 4 for h in g.hands.values())
-    assert sum(1 for t in g.pool if t["num"] is None) == 2
+    assert sum(1 for t in g.pool + [t for h in g.hands.values() for t in h] if t["num"] is None) == 2
+    assert g.colors == ("b", "w"), "색 설정이 없으면 기본 2색이어야 함"
 
     g4 = cipher.create(players(4), {"jokers": False}, rng=random.Random(3))
     finish_setup(g4)
@@ -414,7 +423,46 @@ def test_cipher_rules():
     assert cipher.valid_slots([T("b", 2), T("w", 9)], T("b", 4)) == [1]
     assert cipher.valid_slots([T("b", 2), J("w"), T("w", 9)], T("b", 4)) == [1, 2]   # 조커 양옆 모두 가능
     assert cipher.valid_slots([T("b", 2), T("w", 9)], J("b")) == [0, 1, 2]           # 조커는 어디든
-    print("  [숫자 암호] 인원 제한 · 돌아가며 시작 타일 뽑기 · 조커는 시작 뒤 섞기 · 놓을 자리 규칙 확인")
+    assert cipher.valid_slots([T("r", 5), T("u", 5)], T("y", 5)) == [1]   # 3색: 같은 수면 빨강 → 노랑 → 파랑
+    assert cipher.valid_slots([T("y", 5)], T("r", 5)) == [0]
+    assert cipher.valid_slots([T("y", 5)], T("u", 5)) == [1]
+    assert cipher.valid_slots([T("u", 4), T("r", 6)], T("r", 5)) == [1]
+
+    # 3색 설정
+    s = cipher.default_settings()
+    assert s == {"jokers": True, "colors": 2}
+    cipher.update_settings(s, {"colors": "3"}, 3)
+    assert s["colors"] == 3
+    expect_error(lambda: cipher.update_settings(s, {"colors": 4}, 3), "4색 허용")
+    expect_error(lambda: cipher.update_settings(s, {"colors": "x"}, 3), "이상한 색 수 허용")
+    assert s["colors"] == 3
+    lv = cipher.lobby_view(s, 3)
+    assert lv["colors"] == 3 and lv["tiles"] == 39 and lv["palette"] == ["r", "y", "u"], lv
+    assert cipher.lobby_view({"jokers": False, "colors": 3}, 2)["tiles"] == 36
+    assert cipher.lobby_view({"jokers": True, "colors": 2}, 2)["tiles"] == 26
+    assert cipher.lobby_view({"jokers": True}, 2)["colors"] == 2
+    g3 = cipher.create(players(2), s, rng=random.Random(5))
+    assert {t["color"] for t in g3.pool} == {"r", "y", "u"} and len(g3.pool) == 39
+    cur = g3.current
+    expect_error(lambda: g3.act(cur, "draw", {"color": "b"}), "3색 게임에서 검정 뽑기 허용")
+    v = g3.view_for(cur)
+    assert v["colors"] == ["r", "y", "u"] and set(v["pool"]) == {"r", "y", "u"} and sum(v["pool"].values()) == 39
+    finish_setup(g3, colors="ryu")
+    assert all(len(h) == 4 for h in g3.hands.values())
+    # 어떤 숫자든 부를 수 있음: 이미 보이는 숫자(내 같은 색 타일)를 불러도 받아 주고 틀림 처리
+    cur = g3.current
+    g3.act(cur, "draw", {"color": "y"})
+    other = next(p for p in g3.order if p != cur)
+    i, t = next((i, t) for i, t in enumerate(g3.hands[other]) if t["num"] is not None)
+    mine = [x["num"] for x in g3.hands[cur] + [g3.drawn] if x["color"] == t["color"] and x["num"] is not None]
+    value = mine[0] if mine else (t["num"] + 1) % 12
+    assert value != t["num"]
+    g3.act(cur, "guess", {"target": other, "idx": i, "value": value})
+    assert g3.phase == "place" and g3.drawn["revealed"]
+    expect_error(lambda: g3.act(cur, "place", {"slot": next(s for s in range(len(g3.hands[cur]) + 2)
+                                                              if s not in cipher.valid_slots(g3.hands[cur], g3.drawn))}),
+                 "3색 잘못된 자리 허용")
+    print("  [숫자 암호] 인원 제한 · 돌아가며 시작 타일 뽑기 · 조커는 처음부터 섞기 · 놓을 자리 규칙 · 3색 모드 확인")
 
 
 # ===========================================================================
@@ -3869,7 +3917,7 @@ def run_server_game(code, room, rng):
                 slot = cipher.valid_slots(g.hands[cur], g.drawn)[-1]
                 server.api_action({"room": code, "pid": cur, "type": "place", "slot": slot})
             elif g.phase in ("setup_draw", "draw"):
-                c = rng.choice([c for c in "bw" if any(t["color"] == c for t in g.pool)])
+                c = rng.choice([c for c in g.colors if any(t["color"] == c for t in g.pool)])
                 server.api_action({"room": code, "pid": cur, "type": "draw", "color": c})
             elif g.phase == "guess":
                 p, i = next((p, i) for p in g.order if p != cur and p not in g.out
@@ -3897,6 +3945,9 @@ def test_server_flow():
     # --- 궤도의 배신자 방 ---
     res = server.api_create({"name": "방장", "game": "traitors"})
     code, host = res["room"], res["pid"]
+    assert len(code) == 4 and code.isdigit() and code.isascii(), f"방 코드는 숫자 4자리여야 함: {code}"
+    codes = {server.new_code() for _ in range(200)}
+    assert all(len(c) == 4 and c.isdigit() and c.isascii() and c not in server.ROOMS for c in codes)
     pids = [host] + [server.api_join({"room": code, "name": f"친구{i}"})["pid"] for i in range(6)]
     expect_error(lambda: server.api_join({"room": code, "name": "친구0"}), "중복 이름 허용됨")
     room = server.ROOMS[code]
@@ -3940,6 +3991,14 @@ def test_server_flow():
     server.api_action({"room": code2, "pid": host2, "type": "start"})
     assert room2.game.jokers
     for _ in range(5):
+        run_server_game(code2, room2, rng)
+        server.api_action({"room": code2, "pid": host2, "type": "start"})
+    server.api_action({"room": code2, "pid": host2, "type": "abort"})
+    server.api_action({"room": code2, "pid": host2, "type": "settings", "colors": "3"})   # 대기실 select 값은 문자열
+    assert room2.settings["colors"] == 3 and server.api_state(code2, host2)["lobby"]["tiles"] == 39
+    server.api_action({"room": code2, "pid": host2, "type": "start"})
+    assert room2.game.colors == ("r", "y", "u")
+    for _ in range(3):
         run_server_game(code2, room2, rng)
         server.api_action({"room": code2, "pid": host2, "type": "start"})
 

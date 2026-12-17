@@ -1,13 +1,16 @@
 """숫자 암호 — 상대의 숨은 숫자 타일을 추리해 맞히는 2~4인 게임.
 
 규칙 요약
-  - 검정/흰색 0~11 타일 24개 (+ 기본: 색깔별 조커 1개씩).
+  - 기본 2색: 검정/흰색 0~11 타일 24개 (+ 조커를 켜면 색깔별 1개씩, 모두 26개).
+    3색:     빨강/노랑/파랑 0~11 타일 36개 (+ 조커를 켜면 색깔별 1개씩, 모두 39개).
   - 시작: 돌아가면서 한 명씩 원하는 색을 골라 1개씩 뽑고, 직접 자기 줄에 놓는다.
-          2~3명은 4개, 4명은 3개가 될 때까지 반복한다. 이때 조커는 더미에 없다.
-  - 시작 타일을 다 나눈 뒤 조커를 더미에 섞는다. 그래서 조커는 게임 중에 무작위로 나온다.
-  - 타일은 항상 작은 수 → 큰 수, 같은 수면 검정이 왼쪽. 조커는 아무 자리에나 놓을 수 있다.
+          2~3명은 4개, 4명은 3개가 될 때까지 반복한다.
+  - 조커는 처음부터 더미에 섞여 있다. 그래서 시작 타일로도 나올 수 있다.
+  - 타일은 항상 작은 수 → 큰 수. 같은 수면 색 순서대로 놓는다
+    (2색: 검정 → 흰색, 3색: 빨강 → 노랑 → 파랑). 조커는 아무 자리에나 놓을 수 있다.
     규칙에 맞지 않는 자리에는 놓을 수 없다.
   - 내 차례: 더미에서 원하는 색을 1개 뽑고, 상대의 숨은 타일 하나를 골라 숫자를 말한다.
+      0~11 어떤 숫자든(조커를 쓰면 '조커'도) 말할 수 있다.
       맞히면 그 타일이 공개되고, 계속 추측하거나 멈출 수 있다(멈추면 뽑은 타일을 숨긴 채 직접 내 줄에 놓음).
       틀리면 뽑은 타일을 공개한 채 직접 내 줄에 놓고 차례가 끝난다.
       더미가 비었을 때 틀리면 내 숨은 타일 하나를 골라 공개해야 한다.
@@ -27,8 +30,10 @@ INFO = {
     "time": "15~30분",
 }
 
-COLORS = ("b", "w")
-COLOR_NAME = {"b": "검정", "w": "흰색"}
+# 색 수 → 쓰는 색 (같은 수일 때 왼쪽에 놓는 색부터). u = 파랑(blue)
+PALETTES = {2: ("b", "w"), 3: ("r", "y", "u")}
+COLOR_NAME = {"b": "검정", "w": "흰색", "r": "빨강", "y": "노랑", "u": "파랑"}
+COLOR_RANK = {c: i for colors in PALETTES.values() for i, c in enumerate(colors)}
 MAX_NUM = 11
 JOKER = "J"
 
@@ -42,7 +47,22 @@ def label(t):
 
 
 def sort_key(t):
-    return (t["num"], 0 if t["color"] == "b" else 1)
+    return (t["num"], COLOR_RANK[t["color"]])
+
+
+def palette(settings):
+    return PALETTES.get(settings.get("colors"), PALETTES[2])
+
+
+def order_text(colors):
+    """같은 수일 때 놓는 순서 설명"""
+    if len(colors) == 2:
+        return f"{COLOR_NAME[colors[0]]}이 왼쪽"
+    return " → ".join(COLOR_NAME[c] for c in colors) + " 순서"
+
+
+def tile_count(colors, jokers):
+    return len(colors) * (MAX_NUM + 1) + (len(colors) if jokers else 0)
 
 
 def valid_slots(hand, t):
@@ -72,12 +92,20 @@ def client_meta():
 
 
 def default_settings():
-    return {"jokers": True}
+    return {"jokers": True, "colors": 2}
 
 
 def update_settings(settings, data, n):
     if "jokers" in data:
         settings["jokers"] = bool(data["jokers"])
+    if "colors" in data:
+        try:
+            v = int(data["colors"])
+        except (TypeError, ValueError):
+            raise GameError("잘못된 값입니다.")
+        if v not in PALETTES:
+            raise GameError("2색 또는 3색만 고를 수 있습니다.")
+        settings["colors"] = v
     return settings
 
 
@@ -90,8 +118,12 @@ def validate(n):
 
 
 def lobby_view(settings, n):
+    colors = palette(settings)
     return {
         "jokers": settings["jokers"],
+        "colors": len(colors),
+        "palette": list(colors),
+        "tiles": tile_count(colors, settings["jokers"]),
         "errors": validate(n),
         "hand_size": hand_size(max(INFO["min"], min(INFO["max"], n))),
     }
@@ -126,14 +158,14 @@ class CipherGame:
         self.order = [p for p, _ in players]
         self.names = dict(players)
         self.jokers = bool(settings.get("jokers"))
+        self.colors = palette(settings)
 
-        tiles = [{"color": c, "num": k, "revealed": False} for c in COLORS for k in range(MAX_NUM + 1)]
-        jokers = [{"color": c, "num": None, "revealed": False} for c in COLORS] if self.jokers else []
+        tiles = [{"color": c, "num": k, "revealed": False} for c in self.colors for k in range(MAX_NUM + 1)]
+        jokers = [{"color": c, "num": None, "revealed": False} for c in self.colors] if self.jokers else []
         for i, t in enumerate(tiles + jokers):
             t["id"] = i
         self.total_tiles = len(tiles) + len(jokers)
-        self.pool = tiles                 # 시작할 때는 조커를 빼둔다
-        self.jokers_waiting = jokers      # 시작 타일을 다 나눈 뒤 더미에 섞는다
+        self.pool = tiles + jokers        # 조커도 처음부터 섞여 있다 (시작 타일로 나올 수 있음)
         self.hands = {p: [] for p in self.order}
 
         self.out = []                     # 탈락 순서대로
@@ -149,7 +181,9 @@ class CipherGame:
         self.reason = ""
         self.phase = "setup_draw"
 
-        self._log(f"게임 시작! {self.n}명 · 1인당 시작 타일 {hand_size(self.n)}개" + (" · 조커 사용" if self.jokers else ""))
+        mode = "·".join(COLOR_NAME[c] for c in self.colors)
+        self._log(f"게임 시작! {self.n}명 · {len(self.colors)}색({mode}) · 1인당 시작 타일 {hand_size(self.n)}개"
+                  + (" · 조커 사용" if self.jokers else ""))
         self._log(f"돌아가면서 시작 타일을 뽑습니다. {self.names[self.current]}님부터.")
 
     # ---------- helpers ----------
@@ -206,22 +240,18 @@ class CipherGame:
         self._start_turn()
 
     def _finish_setup(self):
-        if self.jokers_waiting:
-            self.pool.extend(self.jokers_waiting)
-            self.jokers_waiting = []
-            self.rng.shuffle(self.pool)
-            self._log("시작 타일을 모두 나눴습니다. 조커 2개를 더미에 섞었습니다.")
-        else:
-            self._log("시작 타일을 모두 나눴습니다.")
+        self._log("시작 타일을 모두 나눴습니다.")
         self.turn = self.first
         self._start_turn()
 
     # ---------- actions ----------
     def draw(self, pid, color):
         self._check(pid, ("setup_draw", "draw"))
+        if color not in self.colors:
+            raise GameError("이번 게임에 없는 색입니다.")
         options = [t for t in self.pool if t["color"] == color]
         if not options:
-            raise GameError(f"남은 {COLOR_NAME.get(color, '?')} 타일이 없습니다.")
+            raise GameError(f"남은 {COLOR_NAME[color]} 타일이 없습니다.")
         t = self.rng.choice(options)
         self.pool.remove(t)
         t["revealed"] = False
@@ -244,7 +274,7 @@ class CipherGame:
         except (TypeError, ValueError):
             raise GameError("놓을 자리를 골라 주세요.")
         if slot not in valid_slots(hand, t):
-            raise GameError("그 자리에는 놓을 수 없습니다. 작은 수 → 큰 수 순서(같은 수면 검정이 왼쪽)를 지켜 주세요.")
+            raise GameError(f"그 자리에는 놓을 수 없습니다. 작은 수 → 큰 수 순서(같은 수면 {order_text(self.colors)})를 지켜 주세요.")
         hand.insert(slot, t)
         self.drawn = None
         if self.phase == "setup_place":
@@ -365,12 +395,12 @@ class CipherGame:
             "names": self.names,
             "turn": cur,
             "jokers": self.jokers,
-            "jokers_waiting": len(self.jokers_waiting),
+            "colors": list(self.colors),
             "max_num": MAX_NUM,
             "hand_size": hand_size(self.n),
             "hands": {p: [self._tile_view(t, p, pid) for t in self.hands[p]] for p in self.order},
             "out": self.out,
-            "pool": {c: sum(1 for t in self.pool if t["color"] == c) for c in COLORS},
+            "pool": {c: sum(1 for t in self.pool if t["color"] == c) for c in self.colors},
             "drawn": self._tile_view(self.drawn, cur, pid) if self.drawn else None,
             # 놓을 수 있는 자리는 타일 숫자를 아는 본인에게만 알려준다
             "slots": valid_slots(self.hands[cur], self.drawn) if placing and pid == cur and self.drawn else None,
