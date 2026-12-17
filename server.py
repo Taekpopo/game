@@ -108,9 +108,9 @@ class Room:
 # ---------------------------------------------------------------------------
 
 def new_code():
-    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ"   # 헷갈리는 I, O 제외
+    """방 코드: 숫자 4자리 (0000~9999). 휴대폰 숫자 키패드로 바로 입력할 수 있게"""
     while True:
-        code = "".join(secrets.choice(alphabet) for _ in range(4))
+        code = "".join(secrets.choice("0123456789") for _ in range(4))
         if code not in ROOMS:
             return code
 
