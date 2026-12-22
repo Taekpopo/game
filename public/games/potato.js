@@ -70,7 +70,7 @@
   function runsHtml(cards) {
     if (!cards.length) return '<span class="hint">아직 없음</span>';
     return runs(cards).map(r => `<span class="pt-run ${r.length > 1 ? 'chain' : ''}">${r.map((c, i) =>
-      `<span class="pt-mini ${i ? 'free' : ''}" style="${heat(c)}">${c}</span>`).join('')}</span>`).join('');
+      `<span class="pt-mini ${i ? 'free' : ''}" data-c="${c}" style="${heat(c)}">${c}</span>`).join('')}</span>`).join('');
   }
   const ice = n => (n === null || n === undefined ? '🧊 ?' : `🧊 ${n}`);
 
@@ -103,7 +103,7 @@
         p === g.turn ? '<span class="tag lead">차례</span>' : '',
       ].join('');
       const sc = g.score[p];
-      return `<div class="pt-pl ${p === you ? 'me' : ''} ${p === g.turn ? 'turn' : ''}">
+      return `<div class="pt-pl ${p === you ? 'me' : ''} ${p === g.turn ? 'turn' : ''}" data-p="${esc(p)}">
         <div class="pt-plhead"><span class="dot ${isOnline(p) ? '' : 'offd'}"></span><b>${nameOf(p)}</b>${tags}
           <span class="pt-plr"><span class="pt-ice">${ice(g.chips[p])}</span>
           <span class="pt-pts" title="감자 점수 − 얼음">${sc === null ? `감자 ${g.points[p]}점` : `<b>${sc}점</b>`}</span></span></div>
@@ -118,7 +118,7 @@
         <div class="sub"><span class="hint" id="pt-turn"></span></div>
         <div class="pt-table">
           ${potato(g.card, 'big')}
-          <div class="pt-pot ${g.pot ? '' : 'empty'}"><span class="pt-icepile">${g.pot ? '🧊'.repeat(Math.min(g.pot, 12)) : ''}</span>
+          <div class="pt-pot ${g.pot ? '' : 'empty'}"><span class="pt-icepile">${'<i>🧊</i>'.repeat(Math.min(g.pot, 12))}</span>
             <b>${g.pot ? `얼음 ${g.pot}개` : '얼음 없음'}</b></div>
         </div>
         ${lastLine ? `<p class="hint pt-last">${lastLine}</p>` : ''}
@@ -164,6 +164,23 @@
     }
   }
 
+  /** 움직임: 얼음은 감자 위로 떨어지고, 가져간 감자는 그 사람 앞에 떨어진다 (fx.js) */
+  function fx(g, old) {
+    const l = g.last;
+    if (!l) return [];
+    const who = FX.who(l.pid);
+    if (l.kind === 'take' && g.card !== old.card) {
+      return [{ do: 'drop', at: `${who} [data-c="${l.card}"]` },
+        { do: 'float', at: who, text: `🥔 ${l.card} 가져감${l.pot ? ` +🧊${l.pot}` : ''}`, tone: 'warn' },
+        { do: 'flip', at: '.pt-potato.big', wait: 350 }];
+    }
+    if (l.kind !== 'take' && g.pot > old.pot) {
+      return [{ do: 'drop', at: '.pt-icepile i:last-child' }, { do: 'pop', at: '.pt-pot b', wait: 400 },
+        { do: 'float', at: who, text: '🧊 넘김', tone: 'info' }];
+    }
+    return [];
+  }
+
   window.GAMES = window.GAMES || {};
   window.GAMES[ID] = {
     rulesHtml,
@@ -172,6 +189,7 @@
     renderKey,
     afterRender,
     myTurn,
+    fx,
     actions: {
       'pt-pass': () => act('pass'),
       'pt-take': () => act('take'),

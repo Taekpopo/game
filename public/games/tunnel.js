@@ -148,15 +148,15 @@
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const k = `${x},${y}`, c = at[k];
-        const data = `data-act="tn-cell" data-x="${x}" data-y="${y}"`;
+        const spot = `data-xy="${k}"`, data = `${spot} data-act="tn-cell" data-x="${x}" data-y="${y}"`;
         if (spots.has(k)) {
           cells += `<button class="tn-cell spot" ${data} aria-label="여기에 놓기">${tunnelSvg(ghost, sel.dead, '', 'ghost')}</button>`;
         } else if (c && targets.has(k)) {
           cells += `<button class="tn-cell target ${sel.type}" ${data} aria-label="${sel.type === 'scout' ? '이 목표 보기' : '이 굴 무너뜨리기'}">${cellSvg(g, c)}</button>`;
         } else if (c) {
-          cells += `<div class="tn-cell ${c.kind} ${k === last ? 'last' : ''}">${cellSvg(g, c)}</div>`;
+          cells += `<div class="tn-cell ${c.kind} ${k === last ? 'last' : ''}" ${spot}>${cellSvg(g, c)}</div>`;
         } else {
-          cells += `<div class="tn-cell empty ${k === last ? 'gone' : ''}"></div>`;
+          cells += `<div class="tn-cell empty ${k === last ? 'gone' : ''}" ${spot}></div>`;
         }
       }
     }
@@ -257,7 +257,7 @@
 
   function playersHtml(g, reveal) {
     return g.order.map(p => {
-      const broken = (g.broken[p] || []).map(t => `<span class="tn-hurt" title="${toolName(t)} 다침">${TOOL_IC[t]}</span>`).join('');
+      const broken = (g.broken[p] || []).map(t => `<span class="tn-hurt" data-tool="${t}" title="${toolName(t)} 다침">${TOOL_IC[t]}</span>`).join('');
       const role = reveal ? reveal.roles[p] : (p === S.you ? g.role : null);
       const tags = [
         p === S.you ? '<span class="tag me">나</span>' : '',
@@ -267,7 +267,7 @@
         g.lost[p] ? `<span class="tag evilk">못 뽑음 ${g.lost[p]}</span>` : '',
         reveal && reveal.gain[p] ? `<span class="tag done">🍯 ${(reveal.cards && reveal.cards[p] || []).join('+')} → +${reveal.gain[p]}점</span>` : '',
       ].join('');
-      return `<div class="tn-pl ${p === S.you ? 'me' : ''} ${g.phase === 'play' && p === g.turn ? 'turn' : ''}">
+      return `<div class="tn-pl ${p === S.you ? 'me' : ''} ${g.phase === 'play' && p === g.turn ? 'turn' : ''}" data-p="${esc(p)}">
         <span class="dot ${isOnline(p) ? '' : 'offd'}"></span><b>${nameOf(p)}</b>${tags}${broken}
         <span class="tn-plr">${g.phase === 'play' ? `<span class="tn-cnt" title="손패">🂠 ${g.counts[p]}</span>` : ''}<span class="tn-sc">${g.score[p]}점</span></span></div>`;
     }).join('');
@@ -383,6 +383,32 @@
     return act('play', { card: id, rot, ...extra });
   }
 
+  /** 움직임: 굴 카드는 판 위로 떨어지고, 목표는 뒤집히고, 행동 카드는 받은 사람 줄에 표시된다 (fx.js) */
+  function fx(g, old) {
+    if (g.round !== old.round) return [];
+    const out = [], who = FX.who, l = g.last;
+    const map = b => Object.fromEntries(b.map(c => [`${c.x},${c.y}`, c]));
+    const now = map(g.board), was = map(old.board);
+    const cell = k => `[data-xy="${k}"]`;
+    Object.keys(now).filter(k => !was[k]).forEach(k => out.push({ do: 'drop', at: cell(k), from: 80 }));
+    Object.keys(was).filter(k => !now[k]).forEach(k => out.push({ do: 'burst', at: cell(k), text: '💥' }, { do: 'shake', at: '.tn-board' }));
+    Object.keys(now).filter(k => was[k] && was[k].hidden && !now[k].hidden).forEach(k => out.push({ do: 'flip', at: cell(k), wait: 650 },
+      { do: 'burst', at: cell(k), text: now[k].gold ? '🍯' : '🪨', wait: 1100 }));
+    g.order.forEach(p => {
+      g.broken[p].filter(t => !old.broken[p].includes(t)).forEach(t => out.push({ do: 'shake', at: who(p) },
+        { do: 'pop', at: `${who(p)} [data-tool="${t}"]`, wait: 250 }, { do: 'float', at: who(p), text: `🤕 ${toolName(t)} 다침`, tone: 'bad' }));
+      old.broken[p].filter(t => !g.broken[p].includes(t)).forEach(t => out.push({ do: 'glow', at: who(p), tone: 'ok' },
+        { do: 'float', at: who(p), text: `💊 ${toolName(t)} 치료`, tone: 'ok' }));
+    });
+    if (l && g.discards > old.discards) {
+      if (l.kind === 'discard') out.push({ do: 'float', at: who(l.pid), text: '🗑️ 카드 버림' });
+      if (l.kind === 'scout') out.push({ do: 'float', at: who(l.pid), text: '🔍 몰래 정찰', tone: 'info' });
+    }
+    return out;
+  }
+
+  const turnOf = S => (S.game.phase === 'play' ? { key: `${S.game.round}:${S.game.turn}`, pid: S.game.turn } : null);
+
   window.GAMES = window.GAMES || {};
   window.GAMES[ID] = {
     rulesHtml,
@@ -391,6 +417,8 @@
     renderKey,
     afterRender,
     myTurn,
+    fx,
+    turnOf,
     reset() { local.key = ''; local.sel = null; local.rot = 0; },
     actions: {
       'tn-sel': el => {

@@ -337,6 +337,9 @@
     if (g && g.phase === 'play' && !typing(e.target) && (e.code === 'Space' || e.key === ' ')) e.preventDefault();
   });
 
+  // 차례가 아주 빨리 돌아서 글자 알림 없이 테두리만 반짝인다 (fx.js)
+  const turnOf = S => (S.game.turn ? { key: S.game.turn, pid: S.game.turn, quiet: true } : null);
+
   window.GAMES = window.GAMES || {};
   window.GAMES[ID] = {
     rulesHtml,
@@ -345,6 +348,7 @@
     renderKey,
     afterRender,
     myTurn,
+    turnOf,
     pollMs,
     reset() { local.gid = ''; local.seq = -1; local.flashId = 0; local.flashUntil = 0; },
     actions: {

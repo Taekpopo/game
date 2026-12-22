@@ -13,6 +13,7 @@
   - 뜨거운 감자:  2~7명 × 빼는 감자 수 × 얼음 숨기기 on/off
   - 뻥튀기 장수:  2~6명 × 게임 길이 × 의심할 시간 × 차례 제한 시간
   - 보물 지도:    2~12명 × 팀 고르기 무작위 × 대결/협동 × 차례 제한 시간 (선장 지도는 선장에게만)
+  - 쉿! 고양이:   4~8명 × 첩자끼리 알기 on/off × 차례 제한 시간 (닫힌 상자·정체는 끝나야 공개)
   - 휴대폰 앱:    홈 화면 앱 설정·아이콘, 안드로이드 앱 파일과 내려받기 주소가 서로 맞는지
 무작위 게임을 끝까지 돌리며 규칙과 정보 공개 범위를 검증한다.
 """
@@ -32,7 +33,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import server  # noqa: E402
 from games import GAMES, GameError  # noqa: E402
-from games import bell, bluff, casino, cipher, ghost, potato, puffed, puzzle, relay, spot, treasure, tunnel, vault  # noqa: E402
+from games import (bell, bluff, casino, cipher, ghost, hush, potato, puffed, puzzle, relay, spot,  # noqa: E402
+                   treasure, tunnel, vault)
 from games.treasure_words import WORDS as TREASURE_WORDS  # noqa: E402
 from games.traitors import (EVIL, GOOD, MISSION_SIZES, OPTIONAL_ROLES, ROLE_INFO,  # noqa: E402
                             TEAM_COUNTS, Game, fails_needed, validate_setup)
@@ -256,6 +258,8 @@ def cipher_check_invariants(g):
                 assert "num" not in v["drawn"], "남이 뽑은 타일 숫자가 보임"
             if viewer != g.current:
                 assert v["slots"] is None, "남에게 놓을 자리 정보가 보임"
+            for m in v["fx"].values():      # 움직임 정보에는 누구의 몇 번째 타일인지만 있어야 함
+                assert set(m) == {"n", "pid", "idx"}, f"움직임 정보에 다른 내용이 있음: {m}"
 
 
 def check_place(g, rng):
@@ -302,7 +306,10 @@ def play_cipher(n, jokers, rng, ncolors=2):
             assert g.phase == "setup_place"
         elif g.phase in ("setup_place", "place"):
             was_setup = g.phase == "setup_place"
+            held, before = g.drawn, g.moves
             g.act(cur, "place", {"slot": check_place(g, rng)})
+            m = g.fx["place"]
+            assert m["n"] == g.moves == before + 1 and g.hands[m["pid"]][m["idx"]] is held and m["pid"] == cur, "방금 놓은 타일 표시가 틀림"
             if was_setup and g.phase not in ("setup_draw", "setup_place"):
                 # 시작 타일 배분 끝
                 assert all(len(h) == hs for h in g.hands.values())
@@ -331,6 +338,7 @@ def play_cipher(n, jokers, rng, ncolors=2):
                 value = rng.choice([v for v in list(range(12)) + (["J"] if jokers else []) if v != real])
             had_drawn = g.drawn
             g.act(cur, "guess", {"target": p, "idx": i, "value": value})
+            assert g.fx["guess"] == {"n": g.moves, "pid": p, "idx": i}
             if value == real:
                 assert t["revealed"]
                 assert g.phase in ("continue", "end")
@@ -351,6 +359,8 @@ def play_cipher(n, jokers, rng, ncolors=2):
         elif g.phase == "reveal":
             hidden = [i for i, t in enumerate(g.hands[cur]) if not t["revealed"]]
             g.act(cur, "reveal", {"idx": rng.choice(hidden)})
+            m = g.fx["reveal"]
+            assert m["n"] == g.moves and m["pid"] == cur and g.hands[cur][m["idx"]]["revealed"], "방금 공개한 타일 표시가 틀림"
         else:
             raise AssertionError(g.phase)
     cipher_check_invariants(g)
@@ -960,6 +970,13 @@ def test_app_files():
             return f.read()
 
     # 사이트의 '안드로이드 앱 받기' 주소 = GitHub가 앱을 올리는 곳
+    # 화면 파일: index.html이 부르는 파일이 모두 있고, 움직임 효과(fx.js)는 app.js보다 먼저 불러야 함
+    scripts = re.findall(r'<script src="([^"]+)"', read("public", "index.html"))
+    for s in scripts:
+        assert os.path.exists(os.path.join(root, "public", *s.split("/"))), f"없는 화면 파일: {s}"
+    assert scripts.index("fx.js") < scripts.index("app.js")
+    assert {f"games/{m}.js" for m in GAMES} <= set(scripts), "화면 파일이 빠진 게임이 있음"
+
     app_js = read("public", "app.js")
     workflow = read(".github", "workflows", "android-app.yml")
     apk_url = re.search(r"const APK_URL = '([^']+)'", app_js).group(1)
@@ -3885,6 +3902,187 @@ def test_treasure_rules():
 
 
 # ===========================================================================
+# 쉿! 고양이
+# ===========================================================================
+
+HUSH_GAMES = 60
+
+
+def hush_check(g):
+    """상자 개수와 정보 공개 범위: 닫힌 상자·남의 정체·실제 내용은 끝나기 전에 새면 안 됨"""
+    seen = sum(1 for h in g.history for o in h["opens"] if o["k"] == "cheese")
+    assert g.found == seen
+    past = sum(len(h["opens"]) for h in g.history[:-1])
+    assert past + sum(len(b) for b in g.boxes.values()) == 5 * g.n, "상자 개수가 맞지 않음"
+    ended = g.phase == "end"
+    for viewer in g.order + ["구경꾼"]:
+        v = g.view_for(viewer)
+        json.dumps(v)
+        me = viewer if viewer in g.names else None
+        assert v["me"] == me and v["role"] == (g.roles[me] if me else None)
+        for p in g.order:
+            for real, shown in zip(g.boxes[p], v["boxes"][p]):
+                assert shown == {"k": real["k"] if real["open"] or ended else None, "open": real["open"]}, "닫힌 상자가 보임"
+        assert (v["roles"] is not None) == ended and (v["spare"] is not None) == ended, "정체가 미리 보임"
+        assert all(("deal" in h) == ended for h in v["history"]), "실제 내용이 미리 보임"
+        if me:
+            assert v["dealt"] == g.history[-1]["deal"][me] and sum(v["dealt"].values()) == g.history[-1]["hand"]
+            assert sum(v["left"].values()) == sum(1 for b in g.boxes[me] if not b["open"])
+        else:
+            assert v["dealt"] is None and v["left"] is None
+        if me and g.know and g.roles[me] == "spy":
+            assert set(v["mates"]) == {p for p in g.order if p != me and g.roles[p] == "spy"}
+        else:
+            assert v["mates"] is None, "첩자 명단이 엉뚱한 사람에게 보임"
+
+
+def play_hush(n, know, turn_time, rng):
+    clock = FakeClock()
+    g = hush.create(players(n), {"know": know, "turn_time": turn_time}, rng=random.Random(rng.random()), clock=clock)
+    mice, spies = hush.ROLE_POOL[n]
+    assert sorted(list(g.roles.values()) + g.spare) == ["mouse"] * mice + ["spy"] * spies
+    kinds = collections.Counter(b["k"] for p in g.order for b in g.boxes[p])
+    assert kinds == {"cheese": n, "cat": 1, "empty": 4 * n - 1}
+    while g.phase != "end":
+        hush_check(g)
+        if g.phase == "sum":
+            assert g.opens_left == 0 and g.turn is None
+            nxt, rnd = g.last["target"], g.round
+            if rng.random() < 0.5:
+                expect_error(lambda: g.act("p0", "skip", {}), "방장 아닌데 건너뜀")
+                g.act("p0", "skip", {"is_host": True})
+            else:
+                clock.t += hush.SUM_SECS + 0.1
+                g.tick()
+            assert g.phase == "play" and g.round == rnd + 1 and g.turn == nxt, "마지막 상자 주인이 다음 라운드를 시작해야 함"
+            assert all(len(b) == hush.hand_size(g.round) and not any(x["open"] for x in b) for b in g.boxes.values())
+            continue
+        cur = g.turn
+        if rng.random() < 0.4:
+            p = rng.choice(g.order)
+            g.act(p, "claim", {"cheese": rng.randint(0, g.history[-1]["hand"] - 1), "cat": rng.random() < 0.3})
+        left, rnd = g.opens_left, g.round
+        if turn_time and rng.random() < 0.2:
+            clock.t += turn_time + 0.1
+            g.tick()
+        else:
+            choices = [(q, i) for q in g.order if q != cur for i, b in enumerate(g.boxes[q]) if not b["open"]]
+            assert choices, "열 상자가 없음"
+            q, i = rng.choice(choices)
+            g.act(cur, "open", {"target": q, "idx": i, "seq": g.seq})
+        assert g.last["by"] == cur and g.last["target"] != cur
+        if g.phase == "play":
+            assert g.turn == g.last["target"] and g.opens_left == left - 1 and g.round == rnd
+    hush_check(g)
+    k = g.last["k"]
+    if g.winner == "mouse":
+        assert g.found == n and k == "cheese"
+        return "mouse"
+    if k == "cat":
+        return "cat"
+    assert g.round == hush.ROUNDS and g.opens_left == 0 and g.found < n
+    return "time"
+
+
+def test_hush_all_setups():
+    rng = random.Random(77)
+    ends = collections.Counter()
+    for n in range(4, 9):
+        for know in (False, True):
+            for turn_time in (0, 30):
+                for _ in range(HUSH_GAMES):
+                    ends[play_hush(n, know, turn_time, rng)] += 1
+    assert ends["mouse"] and ends["cat"] and ends["time"], ends
+    print(f"  [쉿! 고양이] {sum(ends.values())}판 (4~8명 × 첩자끼리 알기 on/off × 제한 시간) 끝까지 진행 · "
+          f"치즈 다 찾음 {ends['mouse']} · 고양이 깸 {ends['cat']} · 날이 밝음 {ends['time']}")
+
+
+def test_hush_rules():
+    s = hush.default_settings()
+    assert s == {"turn_time": 0, "know": False}
+    hush.update_settings(s, {"turn_time": "60", "know": True}, 5)
+    assert s == {"turn_time": 60, "know": True}
+    for bad in ({"turn_time": 7}, {"turn_time": "x"}, {"turn_time": None}):
+        expect_error(lambda: hush.update_settings(s, bad, 5), f"잘못된 설정 허용 {bad}")
+    assert hush.lobby_view(s, 3)["errors"] and hush.lobby_view(s, 9)["errors"]
+    assert all(not hush.lobby_view(s, n)["errors"] for n in range(4, 9))
+    assert hush.lobby_view(s, 1)["preview_n"] == 4
+    expect_error(lambda: hush.create(players(3), {}), "3명 시작")
+    expect_error(lambda: hush.create(players(4), {"turn_time": 7}), "없는 설정")
+
+    def setup(layout, turn="p0", turn_time=0):
+        """상자 내용을 정해 놓은 4인 게임. layout: 각자 상자 (c 치즈, x 빈 상자, k 고양이)"""
+        clock = FakeClock()
+        g = hush.create(players(4), {"turn_time": turn_time}, rng=random.Random(1), clock=clock)
+        names = {"c": "cheese", "x": "empty", "k": "cat"}
+        g.boxes = {p: [{"k": names[ch], "open": False} for ch in row] for p, row in zip(g.order, layout)}
+        g.history[-1]["deal"] = {p: g._count(p) for p in g.order}
+        g._set_turn(turn)
+        return g, clock
+
+    # 차례 · 내 상자 · 이미 연 상자 · 없는 상자
+    g, _ = setup(["xxxxx", "cxxxx", "ccxxx", "ckxxx"])
+    expect_error(lambda: g.act("p1", "open", {"target": "p2", "idx": 0}), "남의 차례에 열기")
+    expect_error(lambda: g.act("p0", "open", {"target": "p0", "idx": 0}), "내 상자 열기")
+    expect_error(lambda: g.act("p0", "open", {"target": "누구", "idx": 0}), "없는 사람")
+    for bad in (-1, 5, None, "x"):
+        expect_error(lambda: g.act("p0", "open", {"target": "p1", "idx": bad}), f"없는 상자 {bad}")
+    expect_error(lambda: g.act("구경꾼", "open", {"target": "p1", "idx": 0}), "구경꾼이 열기")
+    expect_error(lambda: g.act("p0", "open", {"target": "p1", "idx": 0, "seq": 9}), "지난 화면에서 누른 상자가 열림")
+    g.act("p0", "open", {"target": "p1", "idx": 0, "seq": 0})
+    assert g.found == 1 and g.turn == "p1" and g.view_for("p1")["left"] == {"cheese": 0, "cat": 0, "empty": 4}
+    g.act("p1", "open", {"target": "p2", "idx": 4})
+    assert g.found == 1 and g.turn == "p2"
+    expect_error(lambda: g.act("p2", "open", {"target": "p1", "idx": 0}), "이미 연 상자")
+
+    # 말하기: 차례가 아니어도 되고, 바꿀 수 있고, 라운드가 바뀌면 지워짐
+    g.act("p3", "claim", {"cheese": 2, "cat": False})
+    assert g.view_for("p0")["claims"] == {"p3": {"cheese": 2, "cat": False}}
+    lines = len(g.log)
+    g.act("p3", "claim", {"cheese": 2, "cat": False})
+    assert len(g.log) == lines, "같은 말을 또 기록함"
+    g.act("p3", "claim", {"cheese": 1, "cat": True})
+    assert g.view_for("p0")["claims"]["p3"] == {"cheese": 1, "cat": True} and len(g.log) == lines + 1
+    for bad in ({"cheese": 6, "cat": False}, {"cheese": -1, "cat": False}, {"cheese": 5, "cat": True},
+                {"cheese": None, "cat": False}, {"cheese": 1}, {"cheese": 1, "cat": "yes"}):
+        expect_error(lambda: g.act("p3", "claim", bad), f"잘못된 말하기 {bad}")
+    expect_error(lambda: g.act("구경꾼", "claim", {"cheese": 0, "cat": False}), "구경꾼이 말하기")
+    expect_error(lambda: g.act("p0", "skip", {"is_host": True}), "진행 중 건너뛰기")
+    g.act("p2", "open", {"target": "p0", "idx": 0})
+    g.act("p0", "open", {"target": "p2", "idx": 0})
+    assert g.phase == "sum" and g.found == 2 and g.view_for("p1")["next_starter"] == "p2"
+    expect_error(lambda: g.act("p2", "open", {"target": "p0", "idx": 1}), "정리 중 열기")
+    expect_error(lambda: g.act("p2", "claim", {"cheese": 0, "cat": False}), "정리 중 말하기")
+    g.act("p0", "skip", {"is_host": True})
+    assert g.round == 2 and g.turn == "p2" and g.view_for("p0")["claims"] == {}
+    rest = collections.Counter(b["k"] for p in g.order for b in g.boxes[p])
+    assert rest == {"cheese": 2, "cat": 1, "empty": 13}, "연 상자를 뺀 나머지만 다시 나눠야 함"
+
+    # 고양이를 깨우면 바로 끝
+    g, _ = setup(["xxxxx", "cxxxx", "ccxxx", "ckxxx"])
+    g.act("p0", "open", {"target": "p3", "idx": 1})
+    assert g.phase == "end" and g.winner == "spy" and g.view_for("p0")["roles"] == g.roles
+    expect_error(lambda: g.act("p3", "open", {"target": "p0", "idx": 0}), "끝난 뒤 열기")
+
+    # 치즈를 모두 찾으면 바로 끝
+    g, _ = setup(["cxxxx", "cxxxx", "cxxxx", "ckxxx"])
+    for by, to in (("p0", "p1"), ("p1", "p2"), ("p2", "p3"), ("p3", "p0")):
+        assert g.phase == "play"
+        g.act(by, "open", {"target": to, "idx": 0})
+    assert g.phase == "end" and g.winner == "mouse" and g.found == 4
+
+    # 시간 초과: 다른 사람의 상자가 자동으로 열림
+    g, clock = setup(["xxxxx", "xxxxx", "xxxxx", "xxxxx"], turn_time=30)
+    clock.t += 29
+    g.tick()
+    assert g.last is None and g.view_for("p0")["turn_left"] == 1
+    clock.t += 2
+    g.tick()
+    assert g.last["by"] == "p0" and g.turn == g.last["target"] != "p0"
+    print("  [쉿! 고양이] 설정 · 인원 · 차례와 상자 검사 · 말하기 · 라운드 정리와 다시 나누기 · 고양이/치즈 승리 · 시간 초과 확인")
+
+
+# ===========================================================================
 # 서버
 # ===========================================================================
 
@@ -4391,8 +4589,29 @@ def test_server_flow():
     server.api_action({"room": code14, "pid": host14, "type": "start"})          # 다음 판은 지난 팀 그대로
     assert {p: room14.game.team[p] for p in p14} == {p: g14.team[p] for p in p14} and not room14.game.setup_errors()
     server.api_action({"room": code14, "pid": host14, "type": "abort"})
+    # --- 쉿! 고양이 방 ---
+    res = server.api_create({"name": "찍찍이", "game": "hush"})
+    code15, host15 = res["room"], res["pid"]
+    room15 = server.ROOMS[code15]
+    p15 = [host15] + [server.api_join({"room": code15, "name": nm})["pid"] for nm in ("치즈돌이", "수염이")]
+    assert server.api_state(code15, host15)["lobby"]["errors"], "3명인데 시작 가능"
+    p15.append(server.api_join({"room": code15, "name": "꼬리"})["pid"])
+    server.api_action({"room": code15, "pid": host15, "type": "settings", "know": True, "turn_time": "30"})
+    assert server.api_state(code15, p15[1])["lobby"] == {
+        "turn_time": 30, "know": True, "preview_n": 4, "mice": 3, "spies": 2,
+        "boxes": {"cheese": 4, "cat": 1, "empty": 15}, "errors": []}
+    server.api_action({"room": code15, "pid": host15, "type": "start"})
+    g15 = room15.game
+    server.api_action({"room": code15, "pid": p15[2], "type": "claim", "cheese": 1, "cat": False})
+    t15 = g15.turn
+    o15 = next(p for p in p15 if p != t15)
+    server.api_action({"room": code15, "pid": t15, "type": "open", "target": o15, "idx": 0, "seq": 0})
+    st = server.api_state(code15, p15[3])["game"]
+    assert st["boxes"][o15][0]["open"] and st["last"]["by"] == t15 and st["claims"][p15[2]] == {"cheese": 1, "cat": False}
+    server.api_action({"room": code15, "pid": host15, "type": "abort"})
+    assert room15.game is None
     print("  [서버] 게임 목록 · 방 생성(게임별) · 참가 · 설정 · 시작 · 재접속 · 진행 · 재시작 · 중단 · 그림 받기 · 시간 종료 · "
-          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 · 카지노 · 허풍 · 개미굴 · 감자 · 뻥튀기 · 보물 지도 확인")
+          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 · 카지노 · 허풍 · 개미굴 · 감자 · 뻥튀기 · 보물 지도 · 고양이 확인")
 
 
 if __name__ == "__main__":
@@ -4410,6 +4629,7 @@ if __name__ == "__main__":
     test_potato_rules()
     test_puffed_rules()
     test_treasure_rules()
+    test_hush_rules()
     test_server_flow()
     test_http_big_drawing()
     test_http_live_updates()
@@ -4424,6 +4644,7 @@ if __name__ == "__main__":
     test_potato_all_setups()
     test_puffed_all_setups()
     test_treasure_all_setups()
+    test_hush_all_setups()
     test_bell_all_setups()
     test_relay_all_setups()
     test_cipher_all_setups()

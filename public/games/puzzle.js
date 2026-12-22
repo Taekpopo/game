@@ -438,6 +438,13 @@
     if (cellSize(g) !== before) drawPlay();
   });
 
+  /** 움직임: 누가 먼저 완성하면 알려 준다 (푸는 중에는 화면을 건드리지 않음, fx.js) */
+  function fx(g, old, S) {
+    if (g.round !== old.round) return [];
+    return g.order.filter(p => p !== S.you && g.status[p].done && !old.status[p].done)
+      .map(p => ({ do: 'note', text: `✔ ${nameOf(p)}님 완성!`, tone: 'ok' }));
+  }
+
   window.GAMES = window.GAMES || {};
   window.GAMES[ID] = {
     rulesHtml,
@@ -446,6 +453,7 @@
     renderKey,
     afterRender,
     myTurn,
+    fx,
     pollMs,
     reset() { local.key = ''; local.pieces = []; local.sent = false; local.drag = null; },
     actions: {

@@ -83,11 +83,11 @@
     const rows = Object.entries(c.placed).filter(([, k]) => k > 0).sort((a, b) => b[1] - a[1]).map(([o, k]) => {
       const dice = Array.from({ length: k }, () => `<span class="cs-pip" style="background:${colorOf(g, o)}"></span>`).join('');
       const tag = tied.has(o) ? '<span class="cs-tie">동점 꽝</span>' : (got[o] ? `<span class="cs-get">+${won(got[o])}</span>` : '');
-      return `<div class="cs-row ${tied.has(o) ? 'tied' : ''} ${o === S.you ? 'me' : ''}">
+      return `<div class="cs-row ${tied.has(o) ? 'tied' : ''} ${o === S.you ? 'me' : ''}" data-o="${esc(o)}">
         <span class="cs-who">${ownerName(o)}</span><span class="cs-pips">${dice}</span><b>${k}</b>${tag}</div>`;
     }).join('');
     const bills = c.bills.map(b => `<span class="cs-bill">${won(b)}</span>`).join('');
-    return `<div class="cs-casino ${opts.hot ? 'hot' : ''} ${opts.can ? 'can' : ''}" ${opts.can ? `data-act="cs-pick" data-v="${c.v}" role="button" tabindex="0"` : ''}>
+    return `<div class="cs-casino ${opts.hot ? 'hot' : ''} ${opts.can ? 'can' : ''}" data-cv="${c.v}" ${opts.can ? `data-act="cs-pick" data-v="${c.v}" role="button" tabindex="0"` : ''}>
       <div class="cs-ch">${die(c.v, '#e9e2cf', 'big')}<div class="cs-bills">${bills}</div></div>
       <div class="cs-rows">${rows || '<span class="hint">아직 아무도 안 놓았어요</span>'}</div>
     </div>`;
@@ -111,7 +111,7 @@
   function playersHtml(g) {
     return g.order.map(p => {
       const dice = g.left[p], white = g.wleft[p];
-      return `<div class="cs-pl ${p === S.you ? 'me' : ''} ${p === g.turn ? 'turn' : ''}">
+      return `<div class="cs-pl ${p === S.you ? 'me' : ''} ${p === g.turn ? 'turn' : ''}" data-p="${esc(p)}">
         <span class="cs-sw" style="background:${g.color[p]}"></span><span class="dot ${isOnline(p) ? '' : 'offd'}"></span>
         <b>${nameOf(p)}</b>${p === S.you ? '<span class="tag me">나</span>' : ''}${p === g.turn ? '<span class="tag lead">차례</span>' : ''}
         <span class="cs-money">${won(g.money[p])}</span>
@@ -227,6 +227,23 @@
     }
   }
 
+  /** 움직임: 주사위를 굴리면 데굴데굴, 놓으면 그 카지노로 떨어진다 (fx.js) */
+  function fx(g, old) {
+    const out = [], l = g.last;
+    if (g.rolled && JSON.stringify(g.rolled) !== JSON.stringify(old.rolled)) out.push({ do: 'roll', at: '.cs-actions .cs-die', gap: 55 });
+    if (l && JSON.stringify(l) !== JSON.stringify(old.last)) {
+      const spot = `[data-cv="${l.v}"]`;
+      const pips = (o, k) => k && out.push({ do: 'drop', at: `${spot} [data-o="${CSS.escape(o)}"] .cs-pip:nth-last-child(-n+${k})`, gap: 70, from: 80 });
+      pips(l.pid, l.own);
+      pips(NEUTRAL, l.white);
+      out.push({ do: 'glow', at: spot, tone: 'info' }, { do: 'float', at: FX.who(l.pid), text: `🎲 ${l.v}번에 ${l.own + l.white}개`, tone: 'info' });
+    }
+    if (g.phase === 'payout' && old.phase === 'play') out.push({ do: 'pop', at: '.cs-gain', gap: 160, wait: 700 });
+    return out;
+  }
+
+  const turnOf = S => (S.game.phase === 'play' ? { key: `${S.game.round}:${S.game.turn}`, pid: S.game.turn } : null);
+
   window.GAMES = window.GAMES || {};
   window.GAMES[ID] = {
     rulesHtml,
@@ -235,6 +252,8 @@
     renderKey,
     afterRender,
     myTurn,
+    fx,
+    turnOf,
     pollMs,
     reset() { local.key = ''; local.sel = null; },
     actions: {

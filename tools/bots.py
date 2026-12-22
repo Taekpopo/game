@@ -4,7 +4,8 @@
 예)      python tools/bots.py 1234 6
 지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher), 그림 릴레이(relay), 딱 다섯(bell), 비밀 금고(vault),
           빈틈없이(puzzle), 유령 탈출(ghost), 짝꿍 그림(spot), 주사위 카지노(casino), 허풍 주사위(bluff),
-          개미굴 스파이(tunnel), 뜨거운 감자(potato), 뻥튀기 장수(puffed), 보물 지도(treasure)
+          개미굴 스파이(tunnel), 뜨거운 감자(potato), 뻥튀기 장수(puffed), 보물 지도(treasure),
+          쉿! 고양이(hush)
           (보물 지도는 팀 고르기 화면에서 방장이 '이 팀으로 시작'을 눌러야 봇이 움직인다)
 """
 import argparse
@@ -364,10 +365,32 @@ def play_treasure(act, pid, g):
         act(type="cover", idx=random.choice([i for i, c in enumerate(g["board"]) if not c["open"] and g["key"][i] == ai]))
 
 
+def play_hush(act, pid, g):
+    """생쥐는 솔직하게, 첩자는 반쯤 거짓으로 말한다. 치즈가 많다고 말한 사람의 상자를 더 자주 연다."""
+    if g["phase"] != "play":
+        return
+    if pid not in g["claims"]:
+        cheese, cat = g["dealt"]["cheese"], bool(g["dealt"]["cat"])
+        if g["role"] == "spy" and random.random() < 0.6:
+            cheese, cat = random.randint(0, min(2, g["hand"])), False
+        act(type="claim", cheese=cheese, cat=cat)
+        return
+    if g["turn"] != pid or random.random() < 0.3:
+        return
+    weights = []
+    for p in g["order"]:
+        said = g["claims"].get(p, {"cheese": 0, "cat": False})
+        closed = [i for i, b in enumerate(g["boxes"][p]) if not b["open"]]
+        if p != pid and closed:
+            weights.append((p, random.choice(closed), 0.1 if said["cat"] else 0.5 + said["cheese"]))
+    p, i, _ = random.choices(weights, [w for _, _, w in weights])[0]
+    act(type="open", target=p, idx=i, seq=g["seq"])
+
+
 PLAYERS = {"traitors": play_traitors, "cipher": play_cipher, "relay": play_relay, "bell": play_bell,
            "vault": play_vault, "puzzle": play_puzzle, "ghost": play_ghost, "spot": play_spot,
            "casino": play_casino, "bluff": play_bluff, "tunnel": play_tunnel, "potato": play_potato,
-           "puffed": play_puffed, "treasure": play_treasure}
+           "puffed": play_puffed, "treasure": play_treasure, "hush": play_hush}
 
 
 def main():

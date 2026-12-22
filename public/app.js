@@ -14,6 +14,7 @@
  *   afterRender(S, full)      (선택) 매 폴링마다 호출. 타이머·진행 상황처럼 자주 바뀌는 부분을 직접 갱신
  *   pollMs(S)                 (선택) 바뀐 게 없을 때 서버가 기다려 주는 최대 시간(ms). 기본 1000.
  *                             바뀐 내용은 이 값과 상관없이 곧바로 온다. 남은 시간 표시를 자주 고쳐야 하면 줄인다
+ *   fx(g, old, S), turnOf(S)  (선택) 카드를 내거나 차례가 바뀔 때의 움직임. 설명은 fx.js 맨 위에 있다
  * 설정 바꾸기: <input data-set="키"> (체크박스면 checked 값) 또는 data-set="키" data-value="값"
  */
 
@@ -189,6 +190,7 @@ function render(force) {
     $('#roominfo').innerHTML = '';
     document.title = '보드게임 라운지';
     if (force || !$('#home')) main.innerHTML = renderHome();
+    if (window.FX) FX.run(null);
     return;
   }
   $('#side').hidden = false;
@@ -206,6 +208,7 @@ function render(force) {
     main.innerHTML = S.game ? renderGameShell() : renderLobby();
   }
   if (S.game && m.afterRender) m.afterRender(S, full);
+  if (window.FX) FX.run(S, m, full);
   renderLog();
   const need = S.game && S.game.phase !== 'end' && m.myTurn(S);
   document.title = (need ? '● 내 차례 — ' : '') + info.title;

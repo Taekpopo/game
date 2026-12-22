@@ -115,7 +115,7 @@
 
   function playersHtml(g, S) {
     const hits = g.judge ? g.judge.hits : [];
-    return g.order.map(p => `<span class="sp-pl ${p === S.you ? 'me' : ''} ${hits.includes(p) ? 'hit' : ''}">
+    return g.order.map(p => `<span class="sp-pl ${p === S.you ? 'me' : ''} ${hits.includes(p) ? 'hit' : ''}" data-p="${esc(p)}">
         <span class="dot ${isOnline(p) ? '' : 'offd'}"></span>${esc(nameOf(p))}
         <b>${countLabel(g, p)}</b>${hits.includes(p) ? ' 👀' : ''}</span>`).join('');
   }
@@ -302,6 +302,12 @@
     resizeT = setTimeout(() => { if (inGame()) render(true); }, 150);
   });
 
+  /** 움직임: 찾은 순간에만. 문제 카드는 보이는 시간이 달라지지 않게 그대로 둔다 (fx.js) */
+  function fx(g, old) {
+    if (!g.last || (old.last && old.last.id === g.last.id)) return [];
+    return [{ do: 'pop', at: '.sp-fl-t' }, { do: 'pop', at: '.sp-fl-cards .sp-card', gap: 120 }, { do: 'glow', at: FX.who(g.last.by), tone: 'ok' }];
+  }
+
   window.GAMES = window.GAMES || {};
   window.GAMES[ID] = {
     rulesHtml,
@@ -310,6 +316,7 @@
     renderKey,
     afterRender,
     myTurn,
+    fx,
     pollMs,
     reset() { local.gid = ''; local.vkey = ''; local.sent = -1; local.freezeUntil = 0; },
     actions: {},

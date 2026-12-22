@@ -158,7 +158,7 @@
     const icons = caught.map(x => `<span class="gh-mini" title="${x.good ? '착한' : '나쁜'} 유령">${ghostSvg(x.good ? 'good' : 'bad')}</span>`).join('');
     const lost = g.lost[pid];
     const who = pid === you ? '내가 잃은 유령' : `${esc(nameOf(pid))}님이 잃은 유령`;
-    return `<div class="gh-tray ${pid === you ? 'me' : ''}">
+    return `<div class="gh-tray ${pid === you ? 'me' : ''}" data-p="${esc(pid)}">
       <div class="gh-tray-head"><span class="dot ${isOnline(pid) ? '' : 'offd'}"></span><b>${who}</b>
         <span class="hint">착한 <b class="good-t">${lost.good}</b>/4 · 나쁜 <b class="evil-t">${lost.bad}</b>/4</span></div>
       <div class="gh-tray-icons">${icons || '<span class="hint">아직 없음</span>'}</div>
@@ -229,7 +229,7 @@
 
     const readyTag = p => g.phase !== 'setup' ? '' : (g.ready[p] ? '<span class="tag goodk">준비 완료</span>' : '<span class="tag wait">배치 중</span>');
     const turnTag = p => (g.phase === 'play' && g.turn === p ? '<span class="tag lead">차례</span>' : '');
-    const head = (p, where) => `<div class="gh-who ${where}"><span class="dot ${isOnline(p) ? '' : 'offd'}"></span>
+    const head = (p, where) => `<div class="gh-who ${where} ${g.phase === 'play' && g.turn === p ? 'turn' : ''}"><span class="dot ${isOnline(p) ? '' : 'offd'}"></span>
       <b>${esc(nameOf(p))}</b>${p === you ? '<span class="tag me">나</span>' : ''} ${turnTag(p)}${readyTag(p)}</div>`;
 
     const foot = g.phase === 'end' ? '' : `<div class="gh-foot">
@@ -257,12 +257,29 @@
 
   function pollMs(S) { return S.game && S.game.phase !== 'end' ? 700 : 1000; }
 
+  /** 움직임: 유령이 원래 칸에서 새 칸으로 미끄러지고, 잡히면 펑 (fx.js) */
+  function fx(g, old) {
+    const l = g.last;
+    if (!l || JSON.stringify([l, g.moves]) === JSON.stringify([old.last, old.moves])) return [];
+    if (l.escape) return [{ do: 'burst', at: '.gh-cell.last-from', text: '🚪' }];
+    const out = [{ do: 'slide', at: '.gh-cell.last-to .gh-piece', from: '.gh-cell.last-from' }];
+    if (l.caught) {
+      const loser = g.order.find(p => p !== l.by);
+      out.push({ do: 'burst', at: '.gh-cell.last-to', text: '💥', wait: 330 }, { do: 'pop', at: `${FX.who(loser)} .gh-mini:last-child`, wait: 700 });
+    }
+    return out;
+  }
+
+  const turnOf = S => (S.game.phase === 'play' ? { key: S.game.turn, pid: S.game.turn } : null);
+
   window.GAMES = window.GAMES || {};
   window.GAMES[ID] = {
     rulesHtml,
     renderSettings,
     renderGame,
     myTurn,
+    fx,
+    turnOf,
     pollMs,
     reset() { local.gid = ''; local.layout = null; local.pick = -1; local.sel = null; },
     actions: {

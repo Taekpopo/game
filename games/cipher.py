@@ -175,6 +175,8 @@ class CipherGame:
         self.drawn = None                 # 손에 들고 있는(아직 놓지 않은) 타일
         self.streak = 0                   # 이번 차례 연속 정답 수
         self.last_guess = None
+        self.moves = 0                    # 지금까지 한 행동 수
+        self.fx = {}                      # 화면 움직임용: 행동 종류 → 마지막으로 한 때와 자리 {"n", "pid", "idx"}
         self.history = []
         self.log = []
         self.winner = None
@@ -193,6 +195,11 @@ class CipherGame:
 
     def _log(self, text):
         self.log.append(text)
+
+    def _mark(self, kind, pid, idx=None):
+        """방금 한 행동을 남긴다. 화면은 n이 바뀐 것만 움직인다. 숨은 숫자는 절대 넣지 않는다."""
+        self.moves += 1
+        self.fx[kind] = {"n": self.moves, "pid": pid, "idx": idx}
 
     def _check(self, pid, phases):
         if pid not in self.hands:
@@ -256,6 +263,7 @@ class CipherGame:
         self.pool.remove(t)
         t["revealed"] = False
         self.drawn = t
+        self._mark("draw", pid)
         if self.phase == "setup_draw":
             self.phase = "setup_place"
             have = len(self.hands[pid]) + 1
@@ -277,6 +285,7 @@ class CipherGame:
             raise GameError(f"그 자리에는 놓을 수 없습니다. 작은 수 → 큰 수 순서(같은 수면 {order_text(self.colors)})를 지켜 주세요.")
         hand.insert(slot, t)
         self.drawn = None
+        self._mark("place", pid, slot)
         if self.phase == "setup_place":
             self.setup_left -= 1
             if self.setup_left == 0:
@@ -322,6 +331,7 @@ class CipherGame:
         rec = {"by": pid, "target": target, "idx": idx, "color": t["color"], "value": value, "correct": correct}
         self.history.append(rec)
         self.last_guess = rec
+        self._mark("guess", target, idx)
         where = f"{self.names[target]}님의 {idx + 1}번째({COLOR_NAME[t['color']]}) 타일"
         if correct:
             t["revealed"] = True
@@ -361,6 +371,7 @@ class CipherGame:
         if not 0 <= idx < len(hand) or hand[idx]["revealed"]:
             raise GameError("숨겨진 내 타일을 골라 주세요.")
         hand[idx]["revealed"] = True
+        self._mark("reveal", pid, idx)
         self._log(f"{self.names[pid]}님이 자기 타일 하나({COLOR_NAME[hand[idx]['color']]} {label(hand[idx])})를 공개했습니다.")
         self._end_turn()
 
@@ -406,6 +417,7 @@ class CipherGame:
             "slots": valid_slots(self.hands[cur], self.drawn) if placing and pid == cur and self.drawn else None,
             "streak": self.streak,
             "last_guess": self.last_guess,
+            "fx": self.fx,
             "log": self.log[-80:],
             "winner": self.winner,
             "reason": self.reason,

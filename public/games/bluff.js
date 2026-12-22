@@ -170,7 +170,7 @@
         dead ? '<span class="tag evilk">탈락</span>' : '',
         !dead && n === 1 ? '<span class="tag wait">마지막 1개</span>' : '',
       ].join('');
-      return `<div class="bf-pl ${p === S.you ? 'me' : ''} ${g.phase === 'bid' && p === g.turn ? 'turn' : ''} ${dead ? 'dead' : ''}">
+      return `<div class="bf-pl ${p === S.you ? 'me' : ''} ${g.phase === 'bid' && p === g.turn ? 'turn' : ''} ${dead ? 'dead' : ''}" data-p="${esc(p)}">
         ${sw(g, p)}<span class="dot ${isOnline(p) ? '' : 'offd'}"></span><b>${nameOf(p)}</b>${tags}
         <span class="bf-cupmini" title="주사위 ${n}개">${cup}</span></div>`;
     }).join('');
@@ -302,6 +302,27 @@
     }
   }
 
+  /** 움직임: 부른 말은 위에서 떨어지고, 의심하면 주사위가 차례로 뒤집히고, 새 라운드에는 컵을 굴린다 (fx.js) */
+  function fx(g, old) {
+    const out = [], r = g.result;
+    if (g.round === old.round && g.bids.length > old.bids.length) {
+      const b = g.bids[g.bids.length - 1];
+      out.push({ do: 'drop', at: '.bf-now .bf-call', from: 60 }, { do: 'pop', at: '.bf-hist li.last' },
+        { do: 'float', at: FX.who(b.pid), text: `🗣️ ${say(b.q, b.f)}`, tone: 'warn' });
+    }
+    if (r && old.phase === 'bid' && g.phase !== 'bid') {
+      const n = Object.values(r.dice).reduce((s, d) => s + (d ? d.length : 0), 0), gap = Math.min(70, 1100 / Math.max(1, n));
+      out.push({ do: 'flip', at: '.bf-reveal .bf-die', gap }, { do: 'pop', at: '.bf-actual', wait: n * gap + 200 },
+        { do: 'pop', at: '.bf-verdict', wait: n * gap + 450 });
+      g.order.filter(p => g.count[p] !== old.count[p]).forEach(p => out.push({ do: 'float', at: FX.who(p), wait: n * gap + 700,
+        text: g.count[p] < old.count[p] ? '🎲 −1' : '🎲 +1', tone: g.count[p] < old.count[p] ? 'bad' : 'ok' }));
+    }
+    if (g.round !== old.round) out.push({ do: 'roll', at: '.bf-cup .bf-die', gap: 60 });
+    return out;
+  }
+
+  const turnOf = S => (S.game.phase === 'bid' ? { key: `${S.game.round}:${S.game.turn}`, pid: S.game.turn } : null);
+
   window.GAMES = window.GAMES || {};
   window.GAMES[ID] = {
     rulesHtml,
@@ -310,6 +331,8 @@
     renderKey,
     afterRender,
     myTurn,
+    fx,
+    turnOf,
     pollMs,
     reset() { local.key = ''; local.f = null; local.q = null; },
     actions: {

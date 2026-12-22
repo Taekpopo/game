@@ -128,7 +128,7 @@
         guess: '<span class="tag lead">정답 도전!</span>',
         out: '<span class="tag evilk">탈락</span>',
       }[s.state];
-      return `<span class="vt-pl ${p === you ? 'me' : ''} ${s.state}"><span class="dot ${isOnline(p) ? '' : 'offd'}"></span>
+      return `<span class="vt-pl ${p === you ? 'me' : ''} ${s.state}" data-p="${esc(p)}"><span class="dot ${isOnline(p) ? '' : 'offd'}"></span>
         <b>${nameOf(p)}</b>${tag}<small class="hint">총 ${s.total}번</small></span>`;
     }).join('');
   }
@@ -149,7 +149,7 @@
       return `<li><button class="vt-rule ${cls}" ${tag}>${rule(t)}</button></li>`;
     }).join('');
     const past = (opt.past || []).map(c => `<span class="vt-past">${codeHtml(c.code, 'sm')}${mark(c.ok)}</span>`).join('');
-    return `<div class="vt-sensor ${opt.cls || ''}">
+    return `<div class="vt-sensor ${opt.cls || ''}" data-s="${s}">
       <div class="vt-s-head"><span class="vt-letter">${letter(s)}</span><b>${rule(sn.title)}</b></div>
       <ul class="vt-rules">${rules}</ul>
       ${past ? `<div class="vt-s-past">${past}</div>` : ''}
@@ -314,6 +314,18 @@
     try { await act(type, extra); } finally { local.busy = false; }
   }
 
+  /** 움직임: 검사 결과가 튀어나오고, 라운드를 마친 사람이 반짝인다 (fx.js) */
+  function fx(g, old) {
+    if (g.phase === 'end') return [{ do: 'flip', at: '.vt-answer .vt-n', gap: 260, wait: 200 }];
+    if (g.round !== old.round) return [];
+    const out = [], cur = current(g), was = current(old);
+    (cur ? cur.checks.slice(was ? was.checks.length : 0) : []).forEach(c => out.push({ do: 'pop', at: `.vt-sensor[data-s="${c[0]}"] .vt-now` },
+      { do: 'glow', at: `.vt-sensor[data-s="${c[0]}"]`, tone: c[1] ? 'ok' : 'bad' }));
+    g.order.filter(p => g.status[p].state !== old.status[p].state && ['done', 'guess'].includes(g.status[p].state))
+      .forEach(p => out.push({ do: 'glow', at: FX.who(p), tone: 'ok' }, { do: 'float', at: FX.who(p), text: g.status[p].state === 'guess' ? '🔐 정답 도전!' : '✔ 마침', tone: 'ok' }));
+    return out;
+  }
+
   window.GAMES = window.GAMES || {};
   window.GAMES[ID] = {
     rulesHtml,
@@ -321,6 +333,7 @@
     renderGame,
     renderKey,
     myTurn,
+    fx,
     reset() { local.gid = ''; local.round = 0; local.guessOpen = false; local.busy = false; },
     actions: {
       'vt-pick': b => { local.code[+b.dataset.d] = +b.dataset.v; render(true); },

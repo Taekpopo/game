@@ -68,10 +68,11 @@
 
   function tileHtml(t, opts = {}) {
     const known = t.num !== undefined;
-    const cls = ['tile', t.color, t.revealed ? 'open' : 'shut', opts.own && !t.revealed ? 'own' : '', opts.click ? 'click' : '', opts.sel ? 'sel' : '', opts.fresh ? 'fresh' : '', opts.held ? 'held' : ''].join(' ');
+    const cls = ['tile', t.color, t.revealed ? 'open' : 'shut', opts.own && !t.revealed ? 'own' : '', opts.click ? 'click' : '', opts.sel ? 'sel' : '', opts.held ? 'held' : ''].join(' ');
     const attrs = opts.click ? `data-act="${opts.act}" data-pid="${esc(opts.pid)}" data-idx="${opts.idx}" role="button" tabindex="0"` : '';
+    const place = opts.pid === undefined ? '' : `data-t="${esc(opts.pid)}:${opts.idx}"`;
     const title = `${CN[t.color]} ${known ? label(t.num) : '?'}${t.revealed ? ' (공개)' : (opts.own ? ' (숨김 — 나만 보임)' : '')}`;
-    return `<div class="${cls}" ${attrs} title="${title}">
+    return `<div class="${cls}" ${place} ${attrs} title="${title}">
       <span class="tnum">${known ? (t.num === 'J' ? '−' : t.num) : '?'}</span>
       ${t.revealed ? '<span class="tmark">공개</span>' : (opts.own ? '<span class="tmark">숨김</span>' : '')}
     </div>`;
@@ -217,7 +218,6 @@
       const canGuess = mine && meIn && g.phase === 'guess' && !isMe && !out;
       const canReveal = mine && g.phase === 'reveal' && isMe;
       const placing = isMe && mine && placingNow && g.slots;
-      const fresh = g.last_guess && g.last_guess.target === pid && g.last_guess.correct ? g.last_guess.idx : -1;
 
       const slot = i => g.slots.includes(i)
         ? `<button class="slot" data-act="ci-slot" data-slot="${i}" title="여기에 놓기">▼</button>`
@@ -227,7 +227,7 @@
         if (placing) tiles += slot(i);
         const click = (canGuess && !t.revealed) || (canReveal && !t.revealed);
         const sel = state.sel && state.sel.pid === pid && state.sel.idx === i;
-        tiles += tileHtml(t, { own: isMe, click, sel, pid, idx: i, act: canReveal ? 'ci-pick-own' : 'ci-pick', fresh: i === fresh });
+        tiles += tileHtml(t, { own: isMe, click, sel, pid, idx: i, act: canReveal ? 'ci-pick-own' : 'ci-pick' });
       });
       if (placing) tiles += slot(hand.length);
 
@@ -248,6 +248,27 @@
     return banner + info + `<section class="card"><h3>플레이어</h3><div class="crows">${rows}</div>${legend}</section>`;
   }
 
+  /** 움직임: 놓은 타일은 위에서 떨어지고, 공개된 타일은 쓰러지면서 숫자가 보인다 (fx.js) */
+  function fx(g, old, S) {
+    const now = k => (g.fx[k] && g.fx[k].n !== (old.fx[k] || {}).n ? g.fx[k] : null);
+    const at = m => `[data-t="${CSS.escape(m.pid)}:${m.idx}"]`;
+    const back = pid => (pid === S.you ? '' : '?');          // 내 타일은 원래 숫자가 보이므로 그대로 쓰러진다
+    const guess = now('guess'), place = now('place'), reveal = now('reveal');
+    const out = [];
+    if (now('draw') && !guess) out.push({ do: 'pop', at: '.drawn .tile' });
+    if (guess && g.last_guess.correct) {
+      out.push({ do: 'fall', at: at(guess), back: back(guess.pid) },
+        { do: 'float', at: at(guess), text: '⭕ 정답!', tone: 'ok', wait: 800 });
+    } else if (guess) {
+      const said = g.last_guess.value === 'J' ? '조커' : g.last_guess.value;
+      out.push({ do: 'shake', at: at(guess) }, { do: 'float', at: at(guess), text: `❌ ${said} 아님`, tone: 'bad' });
+      if (g.drawn) out.push({ do: 'fall', at: '.drawn .tile', back: back(g.turn), wait: 500 });
+    }
+    if (reveal) out.push({ do: 'fall', at: at(reveal), back: back(reveal.pid) });
+    if (place) out.push({ do: 'drop', at: at(place) });
+    return out;
+  }
+
   window.GAMES = window.GAMES || {};
   window.GAMES[ID] = {
     state,
@@ -255,6 +276,7 @@
     renderSettings,
     renderGame,
     myTurn,
+    fx,
     reset() { state.sel = null; state.val = null; },
     actions: {
       'ci-draw': b => act('draw', { color: b.dataset.color }),

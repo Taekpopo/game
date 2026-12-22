@@ -95,7 +95,7 @@
     const ai = aiTeam(g);
     const chip = t => {
       const now = g.phase === 'cover' ? t === ai : t === g.turn_team;
-      return `<span class="tm-chip ${t} ${now ? 'now' : ''}">${TI(t)} ${TN(t)}${t === ai ? ' 🤖' : ''} · 남은 보물 <b>${g.left[t]}</b></span>`;
+      return `<span class="tm-chip ${t} ${now ? 'now turn' : ''}">${TI(t)} ${TN(t)}${t === ai ? ' 🤖' : ''} · 남은 보물 <b>${g.left[t]}</b></span>`;
     };
     return `<div class="tm-score">${chip(g.first)}${chip(other(g.first))}<span class="hint tm-timer" id="tm-timer"></span></div>`;
   }
@@ -277,6 +277,28 @@
     }
   });
 
+  /** 움직임: 판 칸은 뒤집히고, 힌트는 위에서 떨어진다 (fx.js) */
+  function fx(g, old) {
+    const out = [];
+    if (!g.board || !old.board) return out;
+    g.board.forEach((c, i) => {
+      if (!c.open || old.board[i].open) return;
+      const at = `.tm-cell[data-i="${i}"]`;
+      out.push({ do: 'flip', at }, { do: 'burst', at, text: ICON[c.open], wait: 300 });
+      if (c.open === 'skull') out.push({ do: 'shake', at: '.tm-board', wait: 450 });
+    });
+    if (g.clues.length > old.clues.length) out.push({ do: 'drop', at: '.tm-clue', from: 60 });
+    return out;
+  }
+
+  function turnOf(S) {
+    const g = S.game, t = g.turn_team;
+    const what = { clue: `${TI(t)} ${TN(t)} 힌트 차례`, guess: `${TI(t)} ${TN(t)} 땅 파기`, cover: '🤖 상대 해적단 차례' }[g.phase];
+    if (!what) return null;
+    const mine = myTurn(S);
+    return { key: `${g.phase}:${t}:${g.clues.length}`, mine, text: mine ? `내 차례! ${{ clue: '힌트를 주세요', guess: '땅을 파세요', cover: '상대 보물을 치우세요' }[g.phase]}` : what };
+  }
+
   window.GAMES = window.GAMES || {};
   window.GAMES[ID] = {
     rulesHtml,
@@ -285,6 +307,8 @@
     renderKey,
     afterRender,
     myTurn,
+    fx,
+    turnOf,
     reset() { local.key1 = ''; local.key2 = ''; local.sel = null; local.num = null; local.draft = ''; },
     actions: {
       'tm-pick': el => act('pick', { team: el.dataset.team, role: el.dataset.role }),

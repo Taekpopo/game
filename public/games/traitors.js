@@ -253,7 +253,7 @@
       const sel = state.sel === pid && (g.phase === 'scan' || g.phase === 'assassin');
       const endCls = ended && g.roles ? 'end-' + roleTeam(g.roles[pid]) : '';
       const lv = g.last_vote && !ended && g.phase !== 'vote' ? g.last_vote.votes[pid] : undefined;
-      return `<div class="pcard ${inTeam ? 'inteam' : ''} ${sel ? 'sel' : ''} ${can ? 'click' : ''} ${isOnline(pid) ? '' : 'off'} ${endCls}"
+      return `<div class="pcard ${inTeam ? 'inteam' : ''} ${sel ? 'sel' : ''} ${can ? 'click' : ''} ${isOnline(pid) ? '' : 'off'} ${endCls} ${pid === g.leader && !ended ? 'turn' : ''}" data-p="${esc(pid)}"
           ${can ? `data-act="tr-pick" data-pid="${esc(pid)}" role="button" tabindex="0"` : ''}>
         <div class="seat">${idx + 1}</div>
         <div class="pname"><span class="dot"></span>${nameOf(pid)}${lv !== undefined ? `<span class="lv ${lv ? 'y' : 'n'}" title="직전 투표">${lv ? '찬' : '반'}</span>` : ''}</div>
@@ -295,6 +295,39 @@
     return banner + roleCard + board + players + recent + hist;
   }
 
+  /** 움직임: 투표·카드 제출 표시가 튀어나오고, 투표 결과와 임무 결과는 뒤집히며 나온다 (fx.js) */
+  function fx(g, old) {
+    const out = [], added = k => g[k].filter(p => !old[k].includes(p));
+    if (g.phase === old.phase) {
+      if (g.phase === 'vote') added('voted').forEach(p => out.push({ do: 'pop', at: `${FX.who(p)} .tag.done` }, { do: 'glow', at: FX.who(p), tone: 'ok' }));
+      if (g.phase === 'mission') added('submitted').forEach(p => out.push({ do: 'pop', at: `${FX.who(p)} .tag.done` }, { do: 'glow', at: FX.who(p), tone: 'ok' }));
+      if (g.phase === 'team') added('proposal').forEach(p => out.push({ do: 'glow', at: FX.who(p), tone: 'info' }));
+    }
+    if (g.vote_history.length > old.vote_history.length) {
+      const yes = g.last_vote.approved;
+      out.push({ do: 'note', text: yes ? '🗳️ 투표 결과: 가결!' : '🗳️ 투표 결과: 부결…', tone: yes ? 'ok' : 'bad' }, { do: 'flip', at: '.lv', gap: 90 });
+      if (!yes) out.push({ do: 'pop', at: `.rj:nth-of-type(${g.rejects + 1}).on`, wait: 500 });
+    }
+    if (g.results.length > old.results.length) {
+      const i = g.results.length - 1, ok = g.results[i].success;
+      out.push({ do: 'note', text: `임무 ${i + 1} ${ok ? '성공! ✅' : '실패… 💥'}`, tone: ok ? 'ok' : 'bad' }, { do: 'flip', at: `.board .ms:nth-child(${i + 1})` });
+    }
+    if (g.scans.length > old.scans.length) out.push({ do: 'glow', at: FX.who(g.scans[g.scans.length - 1].target), tone: 'warn' });
+    return out;
+  }
+
+  function turnOf(S) {
+    const g = S.game, mine = myTurn(S), round = `${g.mission}:${g.vote_history.length}`;
+    switch (g.phase) {
+      case 'team': return { key: `team:${round}`, mine, text: mine ? '내가 지휘관!' : `지휘관: ${nameOf(g.leader)}님` };
+      case 'vote': return { key: `vote:${round}`, mine, text: '팀 구성 투표!' };
+      case 'mission': return { key: `mission:${round}`, mine, text: mine ? '임무 카드를 내세요!' : `임무 ${g.mission + 1} 시작!` };
+      case 'scan': return { key: `scan:${round}`, mine, text: mine ? '스캐너를 쓰세요!' : `${nameOf(g.scanner_holder)}님이 스캐너 사용` };
+      case 'assassin': return { key: 'assassin', mine, text: '🎯 추적자의 저격!' };
+      default: return null;
+    }
+  }
+
   window.GAMES = window.GAMES || {};
   window.GAMES[ID] = {
     state,
@@ -302,6 +335,8 @@
     renderSettings,
     renderGame,
     myTurn,
+    fx,
+    turnOf,
     reset() { state.sel = null; },
     actions: {
       propose: () => act('propose'),

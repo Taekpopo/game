@@ -170,7 +170,7 @@
         g.phase === 'last' && g.trusted.includes(p) ? '<span class="tag done">믿음</span>' : '',
         g.phase === 'last' && top.pid !== p && !g.trusted.includes(p) ? '<span class="tag wait">고민 중</span>' : '',
       ].join('');
-      return `<div class="pf-pl ${p === S.you ? 'me' : ''} ${turn ? 'turn' : ''}">
+      return `<div class="pf-pl ${p === S.you ? 'me' : ''} ${turn ? 'turn' : ''}" data-p="${esc(p)}">
         <span class="dot ${isOnline(p) ? '' : 'offd'}"></span><b>${nameOf(p)}</b>${tags}
         <span class="pf-stat"><span title="남은 손패" class="${g.counts[p] <= 2 ? 'few' : ''}">🖐 ${g.counts[p]}</span><span title="가져간 카드">📦 ${g.won[p]}</span>
           <span title="황금 뻥튀기">${trophies(g.trophies[p])}</span><b title="가져간 카드 + 황금 뻥튀기 × 10 − 손패">${g.score[p]}점</b></span></div>`;
@@ -187,7 +187,7 @@
       <div class="pf-reveal">
         <div class="pf-rsay"><span class="hint">부른 말</span><b class="pf-call s${r.s}">"${say(r.s, r.n)}!"</b></div>
         <span class="pf-arrow">→</span>
-        ${face(r.card, 'big flip')}
+        ${face(r.card, 'big')}
       </div>
       <div class="bf-actual ${r.honest ? 'good' : 'bad'}"><b>${r.honest ? `😇 ${trait}는 진짜였어요!` : `🎈 ${trait}가 뻥이었어요!`}</b></div>
       <ul class="pf-lines">${lines.map(l => `<li>${l}</li>`).join('')}</ul>`;
@@ -291,6 +291,30 @@
     }
   }
 
+  /** 움직임: 낸 카드는 더미 위로 떨어지고, 의심하면 카드가 뒤집힌다 (fx.js) */
+  function fx(g, old) {
+    const out = [], who = FX.who;
+    const top = g.stack[g.stack.length - 1], was = old.stack[old.stack.length - 1];
+    if (top && (!was || top.seq > was.seq)) {
+      out.push({ do: 'drop', at: '.pf-pile .top' }, { do: 'pop', at: '.pf-table .pf-call', wait: 380 },
+        { do: 'float', at: who(top.pid), text: '🤫 카드 냄', tone: 'warn' });
+    }
+    const r = g.result;
+    if (r && (!old.result || old.result.seq !== r.seq)) {
+      out.push({ do: 'flip', at: '.pf-reveal .pf-card', wait: 450 }, { do: 'pop', at: '.bf-actual', wait: 950 },
+        { do: 'float', at: who(r.winner), text: `📦 +${r.pile}장`, tone: 'ok', wait: 1200 },
+        { do: 'float', at: who(r.loser), text: `🃏 ${r.drawn}장 뽑음`, tone: 'bad', wait: 1200 });
+    }
+    if (g.last && g.last.kind === 'pass' && old.turn === g.last.pid && g.turn !== old.turn) {
+      out.push({ do: 'float', at: who(g.last.pid), text: '💤 쉬기', tone: 'info' });
+    }
+    g.order.filter(p => g.trophies[p] > old.trophies[p])
+      .forEach(p => out.push({ do: 'float', at: who(p), text: '🏅 황금 뻥튀기!', tone: 'warn', wait: r && r.trophy ? 1700 : 0 }));
+    return out;
+  }
+
+  const turnOf = S => (S.game.phase === 'play' ? { key: S.game.turn, pid: S.game.turn } : null);
+
   window.GAMES = window.GAMES || {};
   window.GAMES[ID] = {
     rulesHtml,
@@ -299,6 +323,8 @@
     renderKey,
     afterRender,
     myTurn,
+    fx,
+    turnOf,
     reset() { local.key = ''; local.card = null; local.s = null; local.n = null; },
     actions: {
       'pf-card': el => {
