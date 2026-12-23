@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import server  # noqa: E402
 from games import GAMES, GameError  # noqa: E402
-from games import (bell, bluff, casino, cipher, ghost, hush, potato, puffed, puzzle, relay, spot,  # noqa: E402
+from games import (bell, bluff, casino, cipher, fox, ghost, hush, potato, puffed, puzzle, relay, spot,  # noqa: E402
                    treasure, tunnel, vault)
 from games.treasure_words import WORDS as TREASURE_WORDS  # noqa: E402
 from games.traitors import (EVIL, GOOD, MISSION_SIZES, OPTIONAL_ROLES, ROLE_INFO,  # noqa: E402
@@ -4134,6 +4134,215 @@ def run_server_game(code, room, rng):
                 server.api_action({"room": code, "pid": cur, "type": "reveal", "idx": i})
 
 
+# ===========================================================================
+# 여우 구슬
+# ===========================================================================
+FOX_GAMES = 60
+
+
+def fox_check(g):
+    """구슬 수와 정보 공개 범위: 상대 숫자는 그 대결이 끝나야 보인다"""
+    a, b = g.order
+    over = g.phase in ("duel", "end")
+    for p in g.order:
+        used = [r["n"][p] for r in g.rounds]
+        if g.phase == "play" and p in g.placed:
+            used.append(g.placed[p])
+        assert sorted(used + g.hand[p]) == list(range(1, 10)), "구슬이 사라지거나 늘어남"
+    for viewer in (a, b, "구경꾼"):
+        v = g.view_for(viewer)
+        json.dumps(v)
+        me = viewer if viewer in g.names else None
+        assert v["me"] == me and v["hand"] == (g.hand[me] if me else None)
+        for i, d in enumerate(v["duels"]):
+            shown = i < len(g.duels) - 1 or over
+            assert d["over"] == shown and (d["rest"] is not None) == shown, "남은 숫자가 미리 보임"
+            for r, real in zip(d["rounds"], g.duels[i]["rounds"]):
+                for p in g.order:
+                    n = real["n"][p]
+                    assert r["o"][p] == ({"c": fox.color(n), "n": n} if shown or p == me else {"c": fox.color(n)}), "상대 숫자가 보임"
+        for p, n in g.placed.items():
+            assert v["placed"][p] == ({"c": fox.color(n), "n": n} if p == me else {"c": fox.color(n)}), "놓은 숫자가 보임"
+        assert all(v["colors"][p] == {"w": sum(n % 2 for n in g.hand[p]), "b": sum(1 - n % 2 for n in g.hand[p])} for p in g.order)
+
+
+def play_fox(win_to, turn_time, one9, rng):
+    clock = FakeClock()
+    g = fox.create(players(2), {"win_to": win_to, "turn_time": turn_time, "one9": one9}, rng=random.Random(rng.random()), clock=clock)
+    a, b = g.order
+    draws = early = 0
+    while g.phase != "end":
+        fox_check(g)
+        if g.phase == "play":
+            p, first = g.turn, g.first
+            assert p == (g.other(first) if g.placed else first)
+            if turn_time and rng.random() < 0.15:
+                clock.t += turn_time + 0.1
+                g.tick()
+            else:
+                g.act(p, "place", {"n": rng.choice(g.hand[p]), "seq": g.seq})
+            if g.phase == "show":
+                r = g.rounds[-1]
+                assert r["first"] == first and g.first == (r["win"] or first), "이긴 사람이 다음에 먼저 놓아야 함"
+        elif g.phase == "show":
+            expect_error(lambda: g.act(a, "place", {"n": g.hand[a][0] if g.hand[a] else 1}), "결과 보는 중에 놓음")
+            s, left, duel, wins = g.score(), 9 - len(g.rounds), len(g.duels), dict(g.wins)
+            clock.t += fox.SHOW_SECS + 0.1
+            g.tick()
+            done = left == 0 or abs(s[a] - s[b]) > left
+            assert (g.phase in ("duel", "end")) == done, "대결이 끝나는 때가 틀림"
+            if done:
+                early += left > 0
+                w = a if s[a] > s[b] else b if s[b] > s[a] else None
+                draws += w is None
+                assert g.duels[-1]["win"] == w and g.wins == {p: wins[p] + (p == w) for p in g.order}
+                assert (g.phase == "end") == (max(g.wins.values()) == win_to or duel == fox.MAX_DUELS)
+        else:
+            nxt, duel = g.first, len(g.duels)
+            if rng.random() < 0.5:
+                g.act(b, "next", {})
+                assert g.phase == "duel"
+                g.act(a, "next", {})
+            else:
+                clock.t += fox.NEXT_SECS + 0.1
+                g.tick()
+            assert g.phase == "play" and len(g.duels) == duel + 1 and g.turn == nxt and all(len(h) == 9 for h in g.hand.values())
+    fox_check(g)
+    if g.winner:
+        assert g.wins[g.winner] > g.wins[g.other(g.winner)]
+    else:
+        assert g.wins[a] == g.wins[b]
+    for p in g.order:
+        expect_error(lambda: g.act(p, "place", {"n": 1}), "끝난 뒤 놓기")
+    return draws, early
+
+
+def test_fox_all_setups():
+    rng = random.Random(909)
+    total = draws = early = 0
+    for win_to in fox.WIN_OPTIONS:
+        for turn_time in (0, 20):
+            for one9 in (True, False):
+                for _ in range(FOX_GAMES):
+                    d, e = play_fox(win_to, turn_time, one9, rng)
+                    total, draws, early = total + 1, draws + d, early + e
+    assert draws and early
+    print(f"  [여우 구슬] {total}판 (먼저 1~3번 × 제한 시간 × 1이 9를 이김 on/off) 끝까지 진행 · 비긴 대결 {draws} · 일찍 끝난 대결 {early}")
+
+
+def test_fox_rules():
+    # ---- 색과 비교: 큰 숫자가 이기지만 1은 9를 이김 (끌 수 있음)
+    assert [fox.color(n) for n in range(1, 10)] == list("wbwbwbwbw")
+    for x in range(1, 10):
+        for y in range(1, 10):
+            plain = (x > y) - (x < y)
+            assert fox.compare(x, y, False) == plain
+            assert fox.compare(x, y) == ({(1, 9): 1, (9, 1): -1}.get((x, y), plain))
+    # ---- 설정
+    s = fox.default_settings()
+    assert s == {"win_to": 2, "turn_time": 0, "one9": True}
+    fox.update_settings(s, {"win_to": "3", "turn_time": "40", "one9": False}, 2)
+    assert s == {"win_to": 3, "turn_time": 40, "one9": False}
+    for bad in ({"win_to": 4}, {"win_to": 0}, {"win_to": "x"}, {"turn_time": 7}, {"turn_time": None}):
+        expect_error(lambda: fox.update_settings(s, bad, 2), f"잘못된 설정 허용 {bad}")
+    assert fox.lobby_view(s, 1)["errors"] and not fox.lobby_view(s, 2)["errors"] and fox.lobby_view(s, 3)["errors"]
+    expect_error(lambda: fox.create(players(1), {}), "1명 시작")
+    expect_error(lambda: fox.create(players(3), {}), "3명 시작")
+    expect_error(lambda: fox.create(players(2), {"win_to": 9}), "없는 설정")
+    assert {fox.create(players(2), {}, rng=random.Random(i)).first for i in range(20)} == {"p0", "p1"}, "첫 순서가 무작위가 아님"
+
+    def setup(**kw):
+        clock = FakeClock()
+        g = fox.create(players(2), kw, rng=random.Random(1), clock=clock)
+        g.first = "p0"
+        g._new_round()
+        return g, clock
+
+    def rnd(g, clock, x, y):
+        """한 라운드: p0이 x, p1이 y를 놓는다 (순서는 게임이 정한 대로)"""
+        nums = {"p0": x, "p1": y}
+        for _ in range(2):
+            g.act(g.turn, "place", {"n": nums[g.turn]})
+        clock.t += fox.SHOW_SECS + 0.1
+        g.tick()
+
+    # ---- 놓기: 차례 · 없는 구슬 · 쓴 구슬 · 지난 화면 · 구경꾼
+    g, clock = setup()
+    expect_error(lambda: g.act("p1", "place", {"n": 3}), "남의 차례")
+    expect_error(lambda: g.act("구경꾼", "place", {"n": 3}), "구경꾼이 놓기")
+    for bad in (0, 10, -1, None, "x"):
+        expect_error(lambda: g.act("p0", "place", {"n": bad}), f"없는 구슬 {bad}")
+    expect_error(lambda: g.act("p0", "place", {"n": 3, "seq": 5}), "지난 화면에서 놓기")
+    expect_error(lambda: g.act("p0", "next", {}), "대결 중에 넘어가기")
+    expect_error(lambda: g.act("p0", "없는행동", {}), "없는 행동")
+    g.act("p0", "place", {"n": 8, "seq": 0})
+    assert g.turn == "p1" and g.view_for("p1")["placed"] == {"p0": {"c": "b"}}
+    expect_error(lambda: g.act("p0", "place", {"n": 7}), "두 번 놓기")
+    g.act("p1", "place", {"n": 9, "seq": 1})
+    assert g.phase == "show" and g.turn is None and g.rounds[-1]["win"] == "p1"
+    clock.t += 1
+    g.tick()
+    assert g.phase == "show", "결과를 너무 일찍 치움"
+    clock.t += fox.SHOW_SECS
+    g.tick()
+    assert g.phase == "play" and g.turn == "p1", "이긴 사람이 먼저 놓아야 함"
+    expect_error(lambda: g.act("p1", "place", {"n": 9}), "쓴 구슬 다시 놓기")
+    rnd(g, clock, 5, 5)
+    assert g.rounds[-1]["win"] is None and g.turn == "p1", "비기면 순서가 그대로여야 함"
+
+    # ---- 1이 9를 이김 / 설정을 끄면 9가 이김. 대결이 끝나기 전에는 누구에게도 티가 나지 않음
+    for one9, win in ((True, "p0"), (False, "p1")):
+        g, clock = setup(one9=one9)
+        rnd(g, clock, 1, 9)
+        assert g.rounds[-1]["win"] == win
+    views = []
+    for y in (3, 5):                         # 색과 승패가 같으면 상대 화면(기록 포함)도 완전히 같아야 한다
+        g, clock = setup()
+        rnd(g, clock, 8, y)
+        views.append(json.dumps(g.view_for("p0"), sort_keys=True))
+    assert views[0] == views[1], "승패와 색 말고 다른 정보가 새어 나감"
+
+    # ---- 일찍 끝내기: 뒤집을 수 없게 되면 바로 끝. 딱 비길 수 있으면 계속
+    g, clock = setup(win_to=1)
+    for x, y in ((2, 1), (3, 2), (4, 3), (5, 4)):
+        rnd(g, clock, x, y)
+        assert g.phase == "play"
+    rnd(g, clock, 6, 5)                      # 5:0, 남은 4라운드
+    assert g.phase == "end" and g.winner == "p0" and g.wins == {"p0": 1, "p1": 0}
+    assert g.view_for("p1")["duels"][0]["rest"] == {"p0": [1, 7, 8, 9], "p1": [6, 7, 8, 9]}
+    g, clock = setup(win_to=1)
+    for x, y in ((2, 1), (3, 2), (4, 3), (5, 4), (1, 5), (6, 6), (7, 7)):      # 4:1, 남은 2라운드 → 끝
+        assert g.phase == "play"
+        rnd(g, clock, x, y)
+    assert g.phase == "end" and g.score() == {"p0": 4, "p1": 1}
+
+    # ---- 비긴 대결: 아무도 승리를 못 얻고 한 번 더. 계속 비기면 마지막에 무승부
+    g, clock = setup(win_to=1)
+    for k in range(fox.MAX_DUELS):
+        assert g.phase == "play" and len(g.duels) == k + 1
+        for n in range(1, 10):
+            rnd(g, clock, n, n)
+        assert g.wins == {"p0": 0, "p1": 0}
+        if k < fox.MAX_DUELS - 1:
+            assert g.phase == "duel" and g.view_for("p0")["duels"][-1]["rounds"][0]["o"]["p1"] == {"c": "w", "n": 1}
+            g.act("p0", "next", {})
+            g.act("p0", "next", {})          # 한 사람이 두 번 눌러도 안 넘어감
+            assert g.phase == "duel" and g.view_for("p1")["ready"] == ["p0"]
+            g.act("p1", "next", {})
+    assert g.phase == "end" and g.winner is None
+
+    # ---- 제한 시간: 넘기면 내 구슬 중 하나가 놓이고, 늦게 누른 것은 다음 라운드에 놓이지 않음
+    g, clock = setup(turn_time=20)
+    assert g.view_for("p0")["turn_left"] == 20.0
+    clock.t += 19
+    g.tick()
+    assert not g.placed
+    clock.t += 1.1
+    expect_error(lambda: g.act("p0", "place", {"n": 9, "seq": 0}), "시간이 지난 뒤 놓기")
+    assert set(g.placed) == {"p0"} and g.turn == "p1" and len(g.hand["p0"]) == 8 and g.view_for("p1")["turn_left"] == 20.0
+    print("  [여우 구슬] 색·비교 · 1이 9를 이김 · 순서 · 숫자 가림 · 일찍 끝내기 · 비긴 대결 · 제한 시간 확인")
+
+
 def test_server_flow():
     server.ROOMS.clear()
     meta = server.api_meta()
@@ -4610,8 +4819,27 @@ def test_server_flow():
     assert st["boxes"][o15][0]["open"] and st["last"]["by"] == t15 and st["claims"][p15[2]] == {"cheese": 1, "cat": False}
     server.api_action({"room": code15, "pid": host15, "type": "abort"})
     assert room15.game is None
+
+    # --- 여우 구슬 방 ---
+    res = server.api_create({"name": "여우", "game": "fox"})
+    code16, host16 = res["room"], res["pid"]
+    guest16 = server.api_join({"room": code16, "name": "너구리"})["pid"]
+    room16 = server.ROOMS[code16]
+    server.api_action({"room": code16, "pid": host16, "type": "settings", "win_to": "1", "one9": False})
+    assert server.api_state(code16, guest16)["lobby"]["win_to"] == 1 and room16.settings["one9"] is False
+    server.api_action({"room": code16, "pid": host16, "type": "start"})
+    t16 = room16.game.turn
+    o16 = guest16 if t16 == host16 else host16
+    server.api_action({"room": code16, "pid": t16, "type": "place", "n": 6, "seq": 0})
+    st = server.api_state(code16, o16)["game"]
+    assert st["placed"] == {t16: {"c": "b"}} and st["turn"] == o16
+    server.api_action({"room": code16, "pid": o16, "type": "place", "n": 4, "seq": 1})
+    st = server.api_state(code16, o16)["game"]
+    assert st["phase"] == "show" and st["duels"][0]["rounds"][0]["win"] == t16
+    server.api_action({"room": code16, "pid": host16, "type": "abort"})
+    assert room16.game is None
     print("  [서버] 게임 목록 · 방 생성(게임별) · 참가 · 설정 · 시작 · 재접속 · 진행 · 재시작 · 중단 · 그림 받기 · 시간 종료 · "
-          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 · 카지노 · 허풍 · 개미굴 · 감자 · 뻥튀기 · 보물 지도 · 고양이 확인")
+          "각자 대기실로 · 종 판정 · 금고 · 퍼즐 · 유령 · 짝꿍 · 카지노 · 허풍 · 개미굴 · 감자 · 뻥튀기 · 보물 지도 · 고양이 · 여우 구슬 확인")
 
 
 if __name__ == "__main__":
@@ -4630,6 +4858,7 @@ if __name__ == "__main__":
     test_puffed_rules()
     test_treasure_rules()
     test_hush_rules()
+    test_fox_rules()
     test_server_flow()
     test_http_big_drawing()
     test_http_live_updates()
@@ -4645,6 +4874,7 @@ if __name__ == "__main__":
     test_puffed_all_setups()
     test_treasure_all_setups()
     test_hush_all_setups()
+    test_fox_all_setups()
     test_bell_all_setups()
     test_relay_all_setups()
     test_cipher_all_setups()

@@ -5,7 +5,7 @@
 지원 게임: 궤도의 배신자(traitors), 숫자 암호(cipher), 그림 릴레이(relay), 딱 다섯(bell), 비밀 금고(vault),
           빈틈없이(puzzle), 유령 탈출(ghost), 짝꿍 그림(spot), 주사위 카지노(casino), 허풍 주사위(bluff),
           개미굴 스파이(tunnel), 뜨거운 감자(potato), 뻥튀기 장수(puffed), 보물 지도(treasure),
-          쉿! 고양이(hush)
+          쉿! 고양이(hush), 여우 구슬(fox)
           (보물 지도는 팀 고르기 화면에서 방장이 '이 팀으로 시작'을 눌러야 봇이 움직인다)
 """
 import argparse
@@ -387,10 +387,28 @@ def play_hush(act, pid, g):
     act(type="open", target=p, idx=i, seq=g["seq"])
 
 
+def play_fox(act, pid, g):
+    """먼저 놓을 때는 아무거나, 받을 때는 상대가 놓은 색에서 아직 남았을 만한 숫자를 가늠해 조금 큰 것으로 받거나 버린다."""
+    if g["phase"] == "duel":
+        if pid not in g["ready"]:
+            act(type="next")
+        return
+    if g["phase"] != "play" or g["turn"] != pid or random.random() < 0.3:
+        return
+    hand, n = g["hand"], random.choice(g["hand"])
+    if g["placed"] and random.random() < 0.7:
+        seen = next(iter(g["placed"].values()))["c"]
+        guess = random.choice([1, 3, 5, 7, 9] if seen == "w" else [2, 4, 6, 8])
+        over = [x for x in hand if x > guess or (g["one9"] and (x, guess) == (1, 9))]
+        n = min(over) if over else min(hand)
+    act(type="place", n=n, seq=g["seq"])
+
+
 PLAYERS = {"traitors": play_traitors, "cipher": play_cipher, "relay": play_relay, "bell": play_bell,
            "vault": play_vault, "puzzle": play_puzzle, "ghost": play_ghost, "spot": play_spot,
            "casino": play_casino, "bluff": play_bluff, "tunnel": play_tunnel, "potato": play_potato,
-           "puffed": play_puffed, "treasure": play_treasure, "hush": play_hush}
+           "puffed": play_puffed, "treasure": play_treasure, "hush": play_hush,
+           "fox": play_fox}
 
 
 def main():

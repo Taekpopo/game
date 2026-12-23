@@ -1420,6 +1420,67 @@ button.hs-box.sel, button.hs-box.sel:hover:not(:disabled) { background: var(--wa
 .hs-hist td { vertical-align: top; }
 
 /* ======================================================================
+   여우 구슬
+   ====================================================================== */
+.fo-orb {
+  position: relative; width: 46px; height: 46px; padding: 0; flex: none; display: inline-grid; place-items: center;
+  border-radius: 50%; border: 2px solid transparent; font-weight: 800; font-size: 1.2rem; line-height: 1;
+}
+.fo-orb.c-w, button.fo-orb.c-w:hover:not(:disabled) { color: #2a2440; border-color: #fff; background: radial-gradient(circle at 34% 28%, #fff 0 16%, #f1ecff 45%, #b9aee0 100%); }
+.fo-orb.c-b, button.fo-orb.c-b:hover:not(:disabled) { color: #f3edff; border-color: #6b5a94; background: radial-gradient(circle at 34% 28%, #8d7bbd 0 10%, #352a55 45%, #120d22 100%); }
+.fo-orb.big { width: 84px; height: 84px; font-size: 2.1rem; box-shadow: 0 8px 20px rgba(0, 0, 0, .45); }
+.fo-orb.mini { width: 100%; max-width: 38px; height: auto; aspect-ratio: 1; font-size: .92rem; border-width: 1.5px; }
+.fo-orb.used { opacity: .22; }
+button.fo-orb:disabled { opacity: .8; }
+.fo-hand.can button.fo-orb:hover { transform: translateY(-3px); }
+button.fo-orb:focus-visible, button.fo-note:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+button.fo-orb.sel { box-shadow: 0 0 0 4px var(--warn); transform: translateY(-5px); }
+
+.fo-arena { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; margin-top: 12px; }
+.fo-side { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 6px 6px; border: 2px solid var(--line); border-radius: 14px; background: var(--bg2); }
+.fo-side.turn { border-color: var(--warn); }
+.fo-name { max-width: 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 2px 6px; overflow-wrap: anywhere; }
+.fo-pips { display: inline-flex; gap: 6px; }
+.fo-pips i { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #56679f; }
+.fo-pips i.on { background: var(--warn); border-color: #fff0c9; }
+.fo-slot { position: relative; width: 104px; height: 104px; display: grid; place-items: center; border-radius: 50%; border: 2px dashed #3a4569; }
+.fo-ring { position: absolute; inset: -2px; border-radius: 50%; border: 4px solid var(--ok); }
+.fo-ring.lost { border: 2px dashed var(--evil); }
+.fo-result { display: inline-block; transform-origin: 0 50%; }
+.fo-empty { color: var(--muted); font-size: 1.6rem; }
+.fo-mid { display: flex; flex-direction: column; align-items: center; }
+.fo-score { font-size: 1.7rem; white-space: nowrap; }
+.fo-score span { display: inline-block; }
+#fo-timer.low { color: var(--evil); font-weight: 700; }
+
+.fo-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.fo-line + .fo-line { margin-top: 10px; }
+.fo-line > span:first-child { min-width: 82px; color: var(--muted); font-size: .88rem; }
+@media (max-width: 480px) { .fo-line > span:first-child { width: 100%; } }
+.fo-notes { display: grid; grid-template-columns: repeat(9, minmax(0, 38px)); gap: 5px; margin-bottom: 8px; }
+.fo-note { height: 36px; padding: 0; border-radius: 8px; font-weight: 700; }
+.fo-note.c-w, button.fo-note.c-w:hover:not(:disabled) { background: #e4ddf7; border-color: #fff; color: #2a2440; }
+.fo-note.c-b, button.fo-note.c-b:hover:not(:disabled) { background: #241b3d; border-color: #6b5a94; color: #f3edff; }
+.fo-note.out { opacity: .35; text-decoration: line-through; text-decoration-thickness: 3px; }
+
+.fo-table { max-width: 520px; }
+.fo-row { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 4px; justify-items: center; align-items: center; }
+.fo-no { color: var(--muted); font-size: .78rem; }
+.fo-no.now { color: var(--warn); font-weight: 800; }
+.fo-lab { margin: 4px 0 2px; font-size: .82rem; color: var(--muted); }
+.fo-cell { width: 100%; display: grid; place-items: center; padding: 3px; border-radius: 10px; }
+.fo-cell.none::after { content: ""; width: 100%; max-width: 32px; aspect-ratio: 1; border-radius: 50%; border: 1px dashed var(--line); }
+.fo-cell.win { background: rgba(60, 207, 145, .22); }
+.fo-cell.lose .fo-orb { opacity: .7; }
+.fo-row.marks { min-height: 24px; margin-top: 2px; }
+.fo-mark { font-size: .78rem; font-weight: 700; color: var(--muted); white-space: nowrap; }
+.fo-mark.w { color: var(--ok); }
+.fo-mark.l { color: var(--evil); }
+.fo-total { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: 10px; }
+.fo-past { padding: 8px 0; border-top: 1px solid var(--line); }
+.fo-past summary { cursor: pointer; font-weight: 650; }
+
+/* ======================================================================
    움직임 효과 (public/fx.js)
    ====================================================================== */
 .fx-back { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0; pointer-events: none; }
